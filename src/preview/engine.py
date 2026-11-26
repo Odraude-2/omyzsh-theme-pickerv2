@@ -33,8 +33,9 @@ _PREVIEW_END = "<<<OMZ_PREVIEW_END>>>"
 _VALID_COLOR_MODES = frozenset({"auto", "truecolor", "256", "8", "mono"})
 
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-_NON_SGR_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-LN-Za-ln-z~]")
+_NON_SGR_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-ln-z~]")
 _CHARSET_SHIFT_RE = re.compile(r"\x1b\([A-Z0-9]")
+_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*\Z")
 
 _ZSH_RENDER_SCRIPT = r"""
 emulate -L zsh
@@ -79,6 +80,10 @@ PS1=""
 RPS1=""
 
 source "$1"
+_src_rc=$?
+if (( _src_rc != 0 )); then
+  exit "$_src_rc"
+fi
 
 if (( ! $+functions[vcs_info] )); then
   autoload -Uz vcs_info 2>/dev/null || function vcs_info { return 0 }
@@ -133,7 +138,18 @@ def _is_valid_theme_name(theme_name: str) -> bool:
     if theme_name.startswith(("/", "~")):
         return False
     parts = theme_name.split("/")
-    return not any(part in ("", ".", "..") for part in parts)
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    return bool(_THEME_NAME_RE.match(theme_name))
+
+
+def _is_within_resolved(base: Path, target: Path) -> bool:
+    try:
+        base_resolved = base.resolve(strict=False)
+        target_resolved = target.resolve(strict=False)
+        return target_resolved.is_relative_to(base_resolved)
+    except OSError:
+        return False
 
 
 def _resolve_color_mode(color_mode: str) -> str:
@@ -208,6 +224,7 @@ class PreviewEngine:
         )
         self._hits = 0
         self._misses = 0
+        self._cache_generation = 0
         self._cache_lock = threading.Lock()
         self._repo_lock = threading.Lock()
         self._fallback_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -231,6 +248,7 @@ class PreviewEngine:
             self._cache.clear()
             self._hits = 0
             self._misses = 0
+            self._cache_generation += 1
 
     def cache_info(self) -> dict[str, int]:
         """Return bounded LRU cache statistics."""
@@ -251,13 +269,34 @@ class PreviewEngine:
             if resolved is not None:
                 path = Path(resolved)
                 if path.is_file():
-                    return path
+                    discovery_bases: list[Path] = []
+                    for attr in ("custom_path", "omz_path", "cache_dir"):
+                        raw = getattr(self.discovery, attr, None)
+                        if isinstance(raw, (str, os.PathLike)) and os.fspath(raw) != "":
+                            base = Path(raw)
+                            discovery_bases.append(base)
+                            if attr in ("custom_path", "omz_path"):
+                                discovery_bases.append(base / "themes")
+                            if attr == "omz_path":
+                                discovery_bases.append(base / "custom" / "themes")
+                    if discovery_bases:
+                        if any(
+                            _is_within_resolved(base, path) for base in discovery_bases
+                        ):
+                            return path
+                        return None
+                    if not path.is_symlink() or _is_within_resolved(path.parent, path):
+                        return path
+                    return None
 
         candidate_dirs: list[Path] = []
+        has_explicit_roots = False
+
         for attr in ("custom_dir", "custom_themes_path", "omz_path"):
             raw = getattr(self.sandbox, attr, None)
-            if raw is None:
+            if not isinstance(raw, (str, os.PathLike)) or os.fspath(raw) == "":
                 continue
+            has_explicit_roots = True
             p = Path(raw)
             if attr == "custom_themes_path":
                 candidate_dirs.append(p)
@@ -269,27 +308,33 @@ class PreviewEngine:
 
         if self.discovery is not None:
             raw_custom = getattr(self.discovery, "custom_path", None)
-            if raw_custom is not None:
+            if (
+                isinstance(raw_custom, (str, os.PathLike))
+                and os.fspath(raw_custom) != ""
+            ):
+                has_explicit_roots = True
                 candidate_dirs.append(Path(raw_custom) / "themes")
                 candidate_dirs.append(Path(raw_custom))
             raw_omz = getattr(self.discovery, "omz_path", None)
-            if raw_omz is not None:
+            if isinstance(raw_omz, (str, os.PathLike)) and os.fspath(raw_omz) != "":
+                has_explicit_roots = True
                 candidate_dirs.append(Path(raw_omz) / "themes")
 
-        env_custom = os.environ.get("ZSH_CUSTOM", "").strip()
-        if env_custom:
-            candidate_dirs.append(Path(env_custom) / "themes")
-        env_zsh = os.environ.get("ZSH", "").strip()
-        if env_zsh:
-            candidate_dirs.append(Path(env_zsh) / "themes")
+        if not has_explicit_roots:
+            env_custom = os.environ.get("ZSH_CUSTOM", "").strip()
+            if env_custom:
+                candidate_dirs.append(Path(env_custom) / "themes")
+            env_zsh = os.environ.get("ZSH", "").strip()
+            if env_zsh:
+                candidate_dirs.append(Path(env_zsh) / "themes")
 
         for base_dir in candidate_dirs:
             direct = base_dir / f"{theme_name}.zsh-theme"
-            if direct.is_file():
+            if direct.is_file() and _is_within_resolved(base_dir, direct):
                 return direct
             if "/" not in theme_name:
                 nested = base_dir / theme_name / f"{theme_name}.zsh-theme"
-                if nested.is_file():
+                if nested.is_file() and _is_within_resolved(base_dir, nested):
                     return nested
 
         return None
@@ -505,13 +550,14 @@ class PreviewEngine:
     ) -> PreviewResult:
         """Render a theme preview with full metadata and LRU caching."""
         start = time.perf_counter()
-        safe_width = max(20, int(width))
+        safe_width = max(1, int(width))
         safe_exit = int(exit_code)
         safe_dirty = bool(dirty_git)
         effective_color = _resolve_color_mode(color_mode)
 
         cache_key = (theme_name, safe_width, safe_exit, safe_dirty, effective_color)
         with self._cache_lock:
+            generation = self._cache_generation
             cached_entry = self._cache.get(cache_key)
             if cached_entry is not None:
                 self._cache.move_to_end(cache_key)
@@ -575,10 +621,11 @@ class PreviewEngine:
 
         if error is None and self.cache_size > 0:
             with self._cache_lock:
-                self._cache[cache_key] = result
-                self._cache.move_to_end(cache_key)
-                while len(self._cache) > self.cache_size:
-                    self._cache.popitem(last=False)
+                if generation == self._cache_generation:
+                    self._cache[cache_key] = result
+                    self._cache.move_to_end(cache_key)
+                    while len(self._cache) > self.cache_size:
+                        self._cache.popitem(last=False)
 
         return result
 

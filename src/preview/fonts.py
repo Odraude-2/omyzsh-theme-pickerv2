@@ -8,11 +8,12 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
-_UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})")
+_UNICODE_ESCAPE_RE = re.compile(
+    r"\\[uU]\{([0-9a-fA-F]{1,8})\}|\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8}|[0-9a-fA-F]{4})"
+)
 _HEX_BYTES_RUN_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2}){3,}")
 _FONT_FAMILY_RE = re.compile(
-    r"nerd|powerline|meslolgs|\bnf[mp]?\b",
-    re.IGNORECASE,
+    r"(?i:nerd|powerline|meslolgs|\bnf[mp]?\b)|(?<=[a-z0-9])NF[MP]?\b",
 )
 
 
@@ -44,7 +45,7 @@ def theme_uses_nerd_fonts(theme_path: Path | str | None) -> bool:
         return True
 
     for match in _UNICODE_ESCAPE_RE.finditer(content):
-        hex_value = match.group(1) or match.group(2)
+        hex_value = match.group(1) or match.group(2) or match.group(3)
         if hex_value and _is_pua_codepoint(int(hex_value, 16)):
             return True
 
