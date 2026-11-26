@@ -279,9 +279,17 @@ def test_apply_remote_cached_theme_copies_to_custom(
 
 def test_apply_errors_on_missing_zshrc_or_missing_theme(
     isolate_environment: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import requests
+
     from src.apply.engine import ApplyEngine
     from src.themes.discovery import ThemeDiscovery
+
+    def _offline_get(*_args: object, **_kwargs: object) -> object:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(requests, "get", _offline_get)
 
     discovery = ThemeDiscovery(
         omz_path=isolate_environment.omz,

@@ -198,7 +198,7 @@ def test_osc_and_zle_markers_stripped_preserving_sgr(
         assert _ANSI_SGR_RE.search(res.output) is not None
 
 
-def test_color_mode_none_strips_ansi(
+def test_color_mode_mono_strips_ansi(
     mock_omz: Path, isolate_environment: SimpleNamespace
 ) -> None:
     from src.preview.engine import PreviewEngine
@@ -215,7 +215,7 @@ def test_color_mode_none_strips_ansi(
     )
     with SandboxManager(omz_path=mock_omz) as sandbox:
         engine = PreviewEngine(sandbox, discovery)
-        res = engine.generate_preview_details("alpha", color_mode="none")
+        res = engine.generate_preview_details("alpha", color_mode="mono")
         assert res.error is None
         assert "\x1b[" not in res.output
 
@@ -244,11 +244,20 @@ def test_uses_nerd_font_flag(
 
 
 def test_missing_theme_returns_error_result(
-    mock_omz: Path, isolate_environment: SimpleNamespace
+    mock_omz: Path,
+    isolate_environment: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import requests
+
     from src.preview.engine import PreviewEngine
     from src.sandbox.manager import SandboxManager
     from src.themes.discovery import ThemeDiscovery
+
+    def _offline_get(*_args: object, **_kwargs: object) -> object:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(requests, "get", _offline_get)
 
     discovery = ThemeDiscovery(
         omz_path=mock_omz,
@@ -296,7 +305,8 @@ def test_lru_cache_hits_misses_key_isolation_and_eviction(
         assert r3.cached is False
 
         engine.clear_cache()
-        assert engine.cache_info()["currsize"] == 0
+        cleared_info = engine.cache_info()
+        assert cleared_info.get("size", cleared_info.get("currsize")) == 0
         r4 = engine.generate_preview_details(
             "alpha", width=80, exit_code=0, dirty_git=True
         )
@@ -304,7 +314,8 @@ def test_lru_cache_hits_misses_key_isolation_and_eviction(
 
         engine.generate_preview_details("robbyrussell")
         engine.generate_preview_details("wezm+")
-        assert engine.cache_info()["currsize"] <= 2
+        evicted_info = engine.cache_info()
+        assert evicted_info.get("size", evicted_info.get("currsize")) <= 2
 
 
 def test_no_leaked_fds_or_child_processes(

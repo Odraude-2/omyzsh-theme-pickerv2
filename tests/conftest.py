@@ -102,8 +102,8 @@ _BUILTIN_THEMES: dict[str, str] = {
         '%{$fg[cyan]%}%c%{$reset_color%} $(git_prompt_info) %# "\n'
     ),
     "robbyrussell.zsh-theme": (
-        'PROMPT="%(?:%{$fg_bold[green]%}➜ :%{$fg_bold[red]%}➜ ) '
-        '%{$fg[cyan]%}%c%{$reset_color%} $(git_prompt_info)"\n'
+        "PROMPT='%(?:%{$fg_bold[green]%}➜ :%{$fg_bold[red]%}➜ ) "
+        "%{$fg[cyan]%}%c%{$reset_color%} $(git_prompt_info)'\n"
         'ZSH_THEME_GIT_PROMPT_PREFIX="%{$fg_bold[blue]%}git:(%{$fg[red]%}"\n'
         'ZSH_THEME_GIT_PROMPT_SUFFIX="%{$reset_color%} "\n'
         'ZSH_THEME_GIT_PROMPT_DIRTY="%{$fg[blue]%}) %{$fg[yellow]%}✗"\n'

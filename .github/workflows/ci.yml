@@ -65,6 +65,16 @@ jobs:
           omz-preview --help
           omz-preview --version
 
+      - name: Non-editable wheel build and install smoke check
+        run: |
+          python -m venv .venv-wheel
+          .venv-wheel/bin/pip install --upgrade pip
+          .venv-wheel/bin/pip wheel --no-deps -w dist-wheel .
+          .venv-wheel/bin/pip install dist-wheel/*.whl
+          WHEEL_VENV="$(pwd)/.venv-wheel"
+          (cd "${RUNNER_TEMP:-/tmp}" && "$WHEEL_VENV/bin/omz-preview" --help && "$WHEEL_VENV/bin/omz-preview" --version)
+          rm -rf .venv-wheel dist-wheel
+
   zsh-containers:
     runs-on: ubuntu-latest
     fail-fast: false

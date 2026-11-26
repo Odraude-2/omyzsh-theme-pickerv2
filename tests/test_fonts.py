@@ -56,45 +56,57 @@ def test_detect_nerd_font_installed_mocked(
 ) -> None:
     from src.preview import fonts
 
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
-    assert fonts.detect_nerd_font_installed() is None
+    def _clear_cache() -> None:
+        if hasattr(fonts.detect_nerd_font_installed, "cache_clear"):
+            fonts.detect_nerd_font_installed.cache_clear()
 
-    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/fc-list")
+    try:
+        _clear_cache()
+        monkeypatch.setattr(shutil, "which", lambda _name: None)
+        assert fonts.detect_nerd_font_installed() is None
 
-    for font_output in (
-        "JetBrainsMono Nerd Font:style=Regular\n",
-        "MesloLGS NF:style=Regular\n",
-        "Symbols Nerd Font Mono:style=Regular\n",
-    ):
+        monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/fc-list")
+
+        for font_output in (
+            "JetBrainsMono Nerd Font:style=Regular\n",
+            "MesloLGS NF:style=Regular\n",
+            "Symbols Nerd Font Mono:style=Regular\n",
+        ):
+            _clear_cache()
+            monkeypatch.setattr(
+                subprocess,
+                "run",
+                lambda *_a, _out=font_output, **_kw: subprocess.CompletedProcess(
+                    args=["fc-list"], returncode=0, stdout=_out, stderr=""
+                ),
+            )
+            assert fonts.detect_nerd_font_installed() is True
+
+        _clear_cache()
         monkeypatch.setattr(
             subprocess,
             "run",
-            lambda *_a, _out=font_output, **_kw: subprocess.CompletedProcess(
-                args=["fc-list"], returncode=0, stdout=_out, stderr=""
+            lambda *_a, **_kw: subprocess.CompletedProcess(
+                args=["fc-list"],
+                returncode=0,
+                stdout="DejaVu Sans:style=Book\nUbuntu Mono:style=Regular\n",
+                stderr="",
             ),
         )
-        assert fonts.detect_nerd_font_installed() is True
+        assert fonts.detect_nerd_font_installed() is False
 
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *_a, **_kw: subprocess.CompletedProcess(
-            args=["fc-list"],
-            returncode=0,
-            stdout="DejaVu Sans:style=Book\nUbuntu Mono:style=Regular\n",
-            stderr="",
-        ),
-    )
-    assert fonts.detect_nerd_font_installed() is False
+        def _timeout(*_a: Any, **_kw: Any) -> Any:
+            raise subprocess.TimeoutExpired(cmd="fc-list", timeout=2)
 
-    def _timeout(*_a: Any, **_kw: Any) -> Any:
-        raise subprocess.TimeoutExpired(cmd="fc-list", timeout=2)
+        _clear_cache()
+        monkeypatch.setattr(subprocess, "run", _timeout)
+        assert fonts.detect_nerd_font_installed() is None
 
-    monkeypatch.setattr(subprocess, "run", _timeout)
-    assert fonts.detect_nerd_font_installed() is None
+        def _os_error(*_a: Any, **_kw: Any) -> Any:
+            raise OSError("fc-list failed")
 
-    def _os_error(*_a: Any, **_kw: Any) -> Any:
-        raise OSError("fc-list failed")
-
-    monkeypatch.setattr(subprocess, "run", _os_error)
-    assert fonts.detect_nerd_font_installed() is None
+        _clear_cache()
+        monkeypatch.setattr(subprocess, "run", _os_error)
+        assert fonts.detect_nerd_font_installed() is None
+    finally:
+        _clear_cache()
