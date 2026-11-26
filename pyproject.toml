@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=77.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omyzsh-theme-pickerv2"
+version = "2.0.0"
+description = "A fast, safe TUI and CLI for previewing and applying Oh My Zsh themes."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Odraude-2" }]
+keywords = ["zsh", "oh-my-zsh", "themes", "tui", "textual", "terminal"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Terminals",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "textual>=0.47.1,<10.0",
+    "rich>=13.7.0,<16.0",
+    "pexpect>=4.9.0,<5.0",
+    "requests>=2.31.0,<3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<10.0",
+    "pytest-asyncio>=0.23,<2.0",
+    "black>=24.0,<27.0",
+    "ruff>=0.4,<1.0",
+    "pyinstaller>=6.0,<7.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Odraude-2/omyzsh-theme-pickerv2"
+Repository = "https://github.com/Odraude-2/omyzsh-theme-pickerv2.git"
+Issues = "https://github.com/Odraude-2/omyzsh-theme-pickerv2/issues"
+
+[project.scripts]
+omz-preview = "src.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+namespaces = true
+
+[tool.black]
+line-length = 88
+target-version = ["py310", "py311", "py312", "py313", "py314"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "BLE", "C4", "PIE", "RUF"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: tests requiring real zsh or external binaries",
+    "e2e: opaque-box end-to-end tests",
+]
