@@ -167,9 +167,15 @@ class ThemeDiscovery:
         self.themes = sorted(local_themes)
         return self.themes
 
-    def _read_remote_cache_file(self, list_cache: Path) -> set[str]:
+    def _read_remote_cache_file(self, list_cache: Path) -> set[str] | None:
+        try:
+            content = list_cache.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("Failed to read remote theme cache %s: %s", list_cache, exc)
+            return None
+
         themes: set[str] = set()
-        for raw_line in list_cache.read_text(encoding="utf-8").splitlines():
+        for raw_line in content.splitlines():
             name = raw_line.strip()
             if self._is_valid_theme_name(name) and "/" not in name:
                 themes.add(name)
@@ -182,12 +188,13 @@ class ThemeDiscovery:
         if not force and self.remote_ttl_seconds > 0 and list_cache.is_file():
             try:
                 age = time.time() - list_cache.stat().st_mtime
-                if age < self.remote_ttl_seconds:
-                    cached = self._read_remote_cache_file(list_cache)
+            except OSError:
+                age = self.remote_ttl_seconds
+            if age < self.remote_ttl_seconds:
+                cached = self._read_remote_cache_file(list_cache)
+                if cached is not None:
                     self._remote_themes = cached
                     return sorted(cached)
-            except OSError:
-                pass
 
         try:
             resp = requests.get(self.OHMYZSH_REPO_API, timeout=5)
@@ -217,12 +224,10 @@ class ThemeDiscovery:
         except (requests.RequestException, TypeError, ValueError, OSError) as exc:
             logger.warning("Failed to fetch remote themes: %s", exc)
             if list_cache.is_file():
-                try:
-                    stale = self._read_remote_cache_file(list_cache)
+                stale = self._read_remote_cache_file(list_cache)
+                if stale is not None:
                     self._remote_themes = stale
                     return sorted(stale)
-                except OSError:
-                    pass
             return []
 
     def scan_themes(self, include_remote: bool = True) -> list[str]:
@@ -282,12 +287,11 @@ class ThemeDiscovery:
                 return "remote"
             list_cache = self.cache_dir / "remote_list.txt"
             if list_cache.is_file():
-                try:
-                    self._remote_themes = self._read_remote_cache_file(list_cache)
+                cached_themes = self._read_remote_cache_file(list_cache)
+                if cached_themes is not None:
+                    self._remote_themes = cached_themes
                     if theme_name in self._remote_themes:
                         return "remote"
-                except OSError:
-                    pass
 
         return "missing"
 

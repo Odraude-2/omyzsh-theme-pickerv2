@@ -175,6 +175,16 @@ class SandboxManager:
         dirty_git: bool = True,
     ) -> Path:
         """Generate an isolated sandbox .zshrc loading the specified theme safely."""
+        if (
+            not isinstance(theme_name, str)
+            or not theme_name
+            or not theme_name.strip()
+            or "\x00" in theme_name
+            or "\n" in theme_name
+            or "\r" in theme_name
+        ):
+            raise ValueError(f"Invalid theme name: {theme_name!r}")
+
         custom_themes_dir = self.custom_dir / "themes"
         self.omz_path.mkdir(parents=True, exist_ok=True)
         custom_themes_dir.mkdir(parents=True, exist_ok=True)
@@ -195,7 +205,9 @@ class SandboxManager:
                     )
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if dest.resolve() != src_theme.resolve():
+                    dest.unlink(missing_ok=True)
                     shutil.copy2(src_theme, dest)
+                    os.chmod(dest, 0o644)
 
         self.set_git_dirty(dirty_git)
 

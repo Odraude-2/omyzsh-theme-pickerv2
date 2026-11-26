@@ -75,12 +75,12 @@ class ApplyEngine:
     def _resolve_custom_path(self) -> Path:
         if self._explicit_custom_path is not None:
             return self._explicit_custom_path
+        disc_custom = getattr(self.discovery, "custom_path", None)
+        if disc_custom is not None and str(disc_custom) != "":
+            return Path(disc_custom).expanduser()
         env_custom = os.environ.get("ZSH_CUSTOM")
         if env_custom:
             return Path(env_custom).expanduser()
-        disc_custom = getattr(self.discovery, "custom_path", None)
-        if disc_custom is not None:
-            return Path(disc_custom).expanduser()
         env_zsh = os.environ.get("ZSH")
         omz_root = Path(env_zsh).expanduser() if env_zsh else Path.home() / ".oh-my-zsh"
         return omz_root / "custom"
@@ -155,7 +155,9 @@ class ApplyEngine:
 
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         if source_path.resolve() != dest_path.resolve():
+            dest_path.unlink(missing_ok=True)
             shutil.copy2(source_path, dest_path)
+            os.chmod(dest_path, 0o644)
         logger.info("Installed custom theme to %s", dest_path)
         return dest_path
 
