@@ -2,16 +2,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import importlib.metadata
-import inspect
 import logging
 import os
 import random
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -57,18 +55,8 @@ except ImportError:
 
 
 try:
-    from .preview.fonts import (
-        contains_nerd_font_glyphs,
-        detect_nerd_font_installed,
-        theme_uses_nerd_fonts,
-    )
+    from .preview.fonts import detect_nerd_font_installed
 except ImportError:
-
-    def contains_nerd_font_glyphs(text: str) -> bool:
-        return False
-
-    def theme_uses_nerd_fonts(theme_path: Path | None) -> bool:
-        return False
 
     def detect_nerd_font_installed() -> bool | None:
         return None
@@ -76,30 +64,30 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_VERSION = "0.2.0"
-_ZSH_THEME_RE = re.compile(r'^\s*ZSH_THEME\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s#]+))')
+_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$")
+_TASK_ERRORS = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    LookupError,
+    subprocess.SubprocessError,
+)
 
 
-def get_version() -> str:
-    """Return installed package version or fallback version string."""
-    try:
-        return importlib.metadata.version("omyzsh-theme-pickerv2")
-    except importlib.metadata.PackageNotFoundError:
-        return _DEFAULT_VERSION
+def _xdg_dir(env_var: str, *fallback_parts: str) -> Path:
+    raw = os.environ.get(env_var, "").strip()
+    base = Path(raw) if raw else Path.home().joinpath(*fallback_parts)
+    return base / "omz-theme-picker"
 
 
 def get_xdg_state_dir() -> Path:
     """Return XDG state directory for omz-theme-picker."""
-    raw = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = Path(raw) if raw else Path.home() / ".local" / "state"
-    return base / "omz-theme-picker"
+    return _xdg_dir("XDG_STATE_HOME", ".local", "state")
 
 
 def get_xdg_cache_dir() -> Path:
     """Return XDG cache directory for omz-theme-picker."""
-    raw = os.environ.get("XDG_CACHE_HOME", "").strip()
-    base = Path(raw) if raw else Path.home() / ".cache"
-    return base / "omz-theme-picker"
+    return _xdg_dir("XDG_CACHE_HOME", ".cache")
 
 
 def get_favorites_path() -> Path:
@@ -107,25 +95,9 @@ def get_favorites_path() -> Path:
     return get_xdg_state_dir() / "favorites.txt"
 
 
-def configure_logging(log_file: str | Path | None = None) -> Path | None:
-    """Configure file logging on demand without creating CWD files on import."""
-    target = Path(log_file) if log_file else get_xdg_state_dir() / "omz-preview.log"
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(target, encoding="utf-8")
-        handler.setLevel(logging.ERROR)
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-        )
-        pkg_logger = logging.getLogger("src")
-        for existing in list(pkg_logger.handlers):
-            pkg_logger.removeHandler(existing)
-            existing.close()
-        pkg_logger.setLevel(logging.ERROR)
-        pkg_logger.addHandler(handler)
-        return target
-    except OSError:
-        return None
+def create_discovery() -> ThemeDiscovery:
+    """Instantiate ThemeDiscovery using the XDG cache directory."""
+    return ThemeDiscovery(cache_dir=str(get_xdg_cache_dir() / "themes"))
 
 
 def load_favorites(path: Path) -> set[str]:
@@ -148,9 +120,7 @@ def save_favorites(path: Path, favorites: set[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     content = "\n".join(sorted(favorites)) + ("\n" if favorites else "")
     fd, tmp_name = tempfile.mkstemp(
-        prefix=".favorites_",
-        suffix=".tmp",
-        dir=str(path.parent),
+        prefix=".favorites_", suffix=".tmp", dir=str(path.parent)
     )
     tmp_path = Path(tmp_name)
     try:
@@ -158,277 +128,19 @@ def save_favorites(path: Path, favorites: set[str]) -> None:
             handle.write(content)
         os.replace(tmp_path, path)
     except OSError:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise
 
 
 def _is_valid_theme_name(theme_name: str) -> bool:
-    """Reject empty names and path-traversal attempts."""
-    if not theme_name or theme_name.startswith("/") or "\\" in theme_name:
+    """Validate theme name against allowlist and '.'/'..' traversal segments."""
+    if (
+        not theme_name
+        or "\x00" in theme_name
+        or not _THEME_NAME_RE.fullmatch(theme_name)
+    ):
         return False
-    parts = Path(theme_name).parts
-    return bool(parts) and ".." not in parts and "." not in parts
-
-
-def _make_discovery() -> ThemeDiscovery:
-    """Create ThemeDiscovery avoiding CWD .cache pollution on legacy main."""
-    try:
-        sig = inspect.signature(ThemeDiscovery.__init__)
-        param = sig.parameters.get("cache_dir")
-        if param is not None and param.default == ".cache/themes":
-            return ThemeDiscovery(cache_dir=str(get_xdg_cache_dir() / "themes"))
-    except (TypeError, ValueError):
-        pass
-    return ThemeDiscovery()
-
-
-def _omz_and_custom_dirs(discovery: Any) -> tuple[Path, Path]:
-    """Resolve OMZ and custom themes directories from discovery or env."""
-    omz_path = Path(
-        getattr(
-            discovery,
-            "omz_path",
-            os.environ.get("ZSH") or str(Path.home() / ".oh-my-zsh"),
-        )
-    )
-    custom_attr = getattr(discovery, "custom_path", None)
-    if custom_attr is not None:
-        custom_path = Path(custom_attr)
-    else:
-        env_custom = os.environ.get("ZSH_CUSTOM", "").strip()
-        custom_path = Path(env_custom) if env_custom else omz_path / "custom"
-    return omz_path, custom_path
-
-
-def _scan_local_themes(discovery: Any) -> list[str]:
-    """Scan locally installed themes without blocking on network requests."""
-    if hasattr(discovery, "scan_local_themes"):
-        return sorted(set(discovery.scan_local_themes()))
-
-    omz_path, custom_path = _omz_and_custom_dirs(discovery)
-    found: set[str] = set()
-
-    std_dir = omz_path / "themes"
-    if std_dir.is_dir():
-        for file_path in std_dir.glob("*.zsh-theme"):
-            found.add(file_path.stem)
-
-    custom_themes_dir = custom_path / "themes"
-    if custom_themes_dir.is_dir():
-        for file_path in custom_themes_dir.glob("*.zsh-theme"):
-            found.add(file_path.stem)
-        for sub_dir in custom_themes_dir.iterdir():
-            if sub_dir.is_dir():
-                nested = sub_dir / f"{sub_dir.name}.zsh-theme"
-                if nested.is_file():
-                    found.add(f"{sub_dir.name}/{sub_dir.name}")
-                for file_path in sub_dir.glob("*.zsh-theme"):
-                    if file_path.stem == sub_dir.name:
-                        found.add(sub_dir.name)
-                    else:
-                        found.add(f"{sub_dir.name}/{file_path.stem}")
-
-    return sorted(found)
-
-
-def _fetch_remote_themes(discovery: Any, force: bool = False) -> list[str]:
-    """Fetch remote themes using M1 contract or legacy scan_themes fallback."""
-    if hasattr(discovery, "fetch_remote_themes"):
-        try:
-            sig = inspect.signature(discovery.fetch_remote_themes)
-            if "force" in sig.parameters:
-                return list(discovery.fetch_remote_themes(force=force))
-        except (TypeError, ValueError):
-            pass
-        return list(discovery.fetch_remote_themes())
-    return list(discovery.scan_themes())
-
-
-def _find_local_theme_file(discovery: Any, theme_name: str) -> Path | None:
-    """Locate an already-present theme file without triggering network download."""
-    if not _is_valid_theme_name(theme_name):
-        return None
-    omz_path, custom_path = _omz_and_custom_dirs(discovery)
-    candidates = [
-        custom_path / "themes" / f"{theme_name}.zsh-theme",
-        custom_path / "themes" / theme_name / f"{theme_name}.zsh-theme",
-        omz_path / "themes" / f"{theme_name}.zsh-theme",
-    ]
-    cache_dir = getattr(discovery, "cache_dir", None)
-    if cache_dir is not None:
-        candidates.append(Path(cache_dir) / f"{theme_name}.zsh-theme")
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def _get_theme_source(discovery: Any, theme_name: str) -> str:
-    """Return 'builtin', 'custom', 'remote', or 'missing' without network."""
-    if hasattr(discovery, "get_theme_source"):
-        return str(discovery.get_theme_source(theme_name))
-
-    omz_path, custom_path = _omz_and_custom_dirs(discovery)
-    if (custom_path / "themes" / f"{theme_name}.zsh-theme").is_file() or (
-        custom_path / "themes" / theme_name / f"{theme_name}.zsh-theme"
-    ).is_file():
-        return "custom"
-    if (omz_path / "themes" / f"{theme_name}.zsh-theme").is_file():
-        return "builtin"
-    return "remote"
-
-
-def _is_theme_cached(discovery: Any, theme_name: str) -> bool:
-    """Return True if a remote theme is already cached locally."""
-    if hasattr(discovery, "is_cached"):
-        return bool(discovery.is_cached(theme_name))
-    cache_dir = getattr(discovery, "cache_dir", None)
-    if cache_dir is not None and _is_valid_theme_name(theme_name):
-        return (Path(cache_dir) / f"{theme_name}.zsh-theme").is_file()
-    return False
-
-
-def _get_theme_metadata(discovery: Any, theme_name: str) -> dict[str, bool]:
-    """Return static theme metadata without triggering HTTP downloads."""
-    if hasattr(discovery, "get_theme_metadata"):
-        return dict(discovery.get_theme_metadata(theme_name))
-    local_file = _find_local_theme_file(discovery, theme_name)
-    return {"uses_nerd_font": theme_uses_nerd_fonts(local_file)}
-
-
-def _resolve_zshrc_path(apply_engine: Any) -> Path:
-    """Resolve target .zshrc path honoring ZDOTDIR and symlinks."""
-    if hasattr(apply_engine, "resolve_zshrc_path"):
-        return Path(apply_engine.resolve_zshrc_path())
-    raw = getattr(apply_engine, "zshrc_path", None)
-    if raw is not None:
-        return Path(raw)
-    zdotdir = os.environ.get("ZDOTDIR", "").strip()
-    return (Path(zdotdir) if zdotdir else Path.home()) / ".zshrc"
-
-
-def _get_current_theme(apply_engine: Any) -> str | None:
-    """Read the currently configured ZSH_THEME from .zshrc."""
-    if hasattr(apply_engine, "get_current_theme"):
-        return apply_engine.get_current_theme()
-    zshrc = _resolve_zshrc_path(apply_engine)
-    if not zshrc.exists():
-        return None
-    try:
-        lines = zshrc.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
-    for line in lines:
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
-            continue
-        match = _ZSH_THEME_RE.match(line)
-        if match:
-            return match.group(1) or match.group(2) or match.group(3)
-    return None
-
-
-def _preview_diff(apply_engine: Any, theme_name: str) -> str:
-    """Generate a concise .zshrc diff preview for confirmation."""
-    if hasattr(apply_engine, "preview_diff"):
-        return str(apply_engine.preview_diff(theme_name))
-    zshrc = _resolve_zshrc_path(apply_engine)
-    current = _get_current_theme(apply_engine)
-    old_line = f'ZSH_THEME="{current}"' if current is not None else "<unset>"
-    new_line = f'ZSH_THEME="{theme_name}"'
-    return f"Target: {zshrc}\n- {old_line}\n+ {new_line}"
-
-
-def _apply_theme(apply_engine: Any, theme_name: str, dry_run: bool = False) -> str:
-    """Apply theme or return dry-run diff safely across M1 and legacy engines."""
-    try:
-        sig = inspect.signature(apply_engine.apply_theme)
-        params = sig.parameters
-        supports_dry_run = "dry_run" in params or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-    except (TypeError, ValueError):
-        supports_dry_run = False
-
-    if supports_dry_run:
-        return str(apply_engine.apply_theme(theme_name, dry_run=dry_run))
-    if dry_run:
-        return _preview_diff(apply_engine, theme_name)
-    return str(apply_engine.apply_theme(theme_name))
-
-
-def _restore_latest_backup(apply_engine: Any) -> str:
-    """Restore the most recent .zshrc backup."""
-    if hasattr(apply_engine, "restore_latest_backup"):
-        return str(apply_engine.restore_latest_backup())
-
-    zshrc = _resolve_zshrc_path(apply_engine)
-    resolved = zshrc.resolve() if zshrc.exists() else zshrc
-    backups = sorted(
-        resolved.parent.glob(f"{resolved.name}.backup_*"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    if not backups:
-        raise FileNotFoundError(f"No backups found for {resolved}")
-    latest = backups[0]
-    shutil.copy2(latest, resolved)
-    return f"Restored {resolved} from {latest.name}"
-
-
-def _generate_preview_details(
-    preview_engine: Any,
-    theme_name: str,
-    width: int,
-    exit_code: int,
-    dirty_git: bool,
-    color_mode: str,
-) -> PreviewResult:
-    """Render theme preview using M2 generate_preview_details or fallback."""
-    if hasattr(preview_engine, "generate_preview_details"):
-        res = preview_engine.generate_preview_details(
-            theme_name,
-            width=width,
-            exit_code=exit_code,
-            dirty_git=dirty_git,
-            color_mode=color_mode,
-        )
-        return PreviewResult(
-            output=str(getattr(res, "output", "")),
-            prompt=str(getattr(res, "prompt", "")),
-            rprompt=str(getattr(res, "rprompt", "")),
-            error=getattr(res, "error", None),
-            uses_nerd_font=bool(getattr(res, "uses_nerd_font", False)),
-            cached=bool(getattr(res, "cached", False)),
-            elapsed_ms=float(getattr(res, "elapsed_ms", 0.0)),
-        )
-
-    kwargs: dict[str, Any] = {}
-    try:
-        params = inspect.signature(preview_engine.generate_preview).parameters
-        accepts_kw = any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-        candidates = {
-            "width": width,
-            "exit_code": exit_code,
-            "dirty_git": dirty_git,
-            "color_mode": color_mode,
-        }
-        for key, value in candidates.items():
-            if accepts_kw or key in params:
-                kwargs[key] = value
-    except (TypeError, ValueError):
-        pass
-
-    output = str(preview_engine.generate_preview(theme_name, **kwargs))
-    error = output if output.startswith("Error:") else None
-    return PreviewResult(
-        output="" if error else output,
-        error=error,
-        uses_nerd_font=contains_nerd_font_glyphs(output),
-    )
+    return all(part not in ("", ".", "..") for part in theme_name.split("/"))
 
 
 class ThemeItem(ListItem):
@@ -452,8 +164,8 @@ class ThemeListView(ListView):
     ]
 
 
-class ConfirmApplyModal(ModalScreen[bool]):
-    """Confirmation dialog shown before modifying .zshrc."""
+class ConfirmModal(ModalScreen[bool]):
+    """Parameterized confirmation modal for .zshrc mutations."""
 
     BINDINGS: ClassVar[list[Binding]] = [
         Binding("y", "confirm", "Yes"),
@@ -462,165 +174,48 @@ class ConfirmApplyModal(ModalScreen[bool]):
     ]
 
     CSS = """
-    ConfirmApplyModal {
-        align: center middle;
-    }
-
-    #confirm_dialog {
-        width: 76;
-        max-width: 90%;
-        height: auto;
-        max-height: 85%;
-        background: $surface;
-        border: thick $primary;
-        padding: 1 2;
-    }
-
-    #confirm_title {
-        text-style: bold;
-        color: $primary;
-        margin-bottom: 1;
-    }
-
-    #confirm_diff {
-        background: $surface-darken-1;
-        border: solid $primary-darken-2;
-        padding: 1;
-        margin: 1 0;
-        max-height: 12;
-        overflow-y: auto;
-    }
-
-    #confirm_buttons {
-        height: auto;
-        align-horizontal: right;
-        margin-top: 1;
-    }
-
-    #confirm_buttons Button {
-        margin-left: 1;
-    }
+    ConfirmModal { align: center middle; }
+    #confirm_dialog { width: 76; max-width: 90%; height: auto; max-height: 85%; background: $surface; border: thick $primary; padding: 1 2; }
+    #confirm_dialog.warning { border: thick $warning; }
+    #confirm_title { text-style: bold; color: $primary; margin-bottom: 1; }
+    #confirm_title.warning { color: $warning; }
+    #confirm_details { background: $surface-darken-1; border: solid $primary-darken-2; padding: 1; margin: 1 0; max-height: 12; overflow-y: auto; }
+    #confirm_buttons { height: auto; align-horizontal: right; margin-top: 1; }
+    #confirm_buttons Button { margin-left: 1; }
     """
 
     def __init__(
         self,
-        theme_name: str,
-        zshrc_path: Path,
-        source: str,
-        cached: bool,
-        diff_text: str,
-        dry_run: bool = False,
+        title: str,
+        body: str,
+        *,
+        details: str | None = None,
+        confirm_label: str = "Confirm",
+        confirm_variant: str = "primary",
     ) -> None:
         super().__init__()
-        self.theme_name = theme_name
-        self.zshrc_path = zshrc_path
-        self.source = source
-        self.cached = cached
-        self.diff_text = diff_text
-        self.dry_run = dry_run
+        self.modal_title = title
+        self.body = body
+        self.details = details
+        self.confirm_label = confirm_label
+        self.confirm_variant = confirm_variant
 
     def compose(self) -> ComposeResult:
-        mode_title = "Dry-Run Apply" if self.dry_run else "Apply Theme"
-        remote_note = (
-            " (will download from remote first)"
-            if self.source == "remote" and not self.cached
-            else ""
-        )
-        backup_note = (
-            "Dry-run mode: no files will be modified."
-            if self.dry_run
-            else f"A timestamped backup of {self.zshrc_path} will be created first."
-        )
-        with Vertical(id="confirm_dialog"):
-            yield Label(
-                f"{mode_title}: {self.theme_name}", id="confirm_title", markup=False
-            )
-            yield Static(
-                f"Source: {self.source}{remote_note}\nTarget: {self.zshrc_path}\n{backup_note}",
-                markup=False,
-            )
-            yield Static(self.diff_text, id="confirm_diff", markup=False)
+        cls = "warning" if self.confirm_variant == "warning" else ""
+        with Vertical(id="confirm_dialog", classes=cls):
+            yield Label(self.modal_title, id="confirm_title", classes=cls, markup=False)
+            yield Static(self.body, markup=False)
+            if self.details is not None:
+                yield Static(self.details, id="confirm_details", markup=False)
             with Horizontal(id="confirm_buttons"):
                 yield Button(
-                    "Dry-Run" if self.dry_run else "Apply",
-                    id="confirm",
-                    variant="primary",
+                    self.confirm_label, id="confirm", variant=self.confirm_variant
                 )
                 yield Button("Cancel", id="cancel")
 
     def on_mount(self) -> None:
-        self.query_one("#confirm", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "confirm")
-
-    def action_confirm(self) -> None:
-        self.dismiss(True)
-
-    def action_cancel(self) -> None:
-        self.dismiss(False)
-
-
-class ConfirmRestoreModal(ModalScreen[bool]):
-    """Confirmation dialog before restoring the latest .zshrc backup."""
-
-    BINDINGS: ClassVar[list[Binding]] = [
-        Binding("y", "confirm", "Yes"),
-        Binding("n", "cancel", "No"),
-        Binding("escape", "cancel", "Cancel"),
-    ]
-
-    CSS = """
-    ConfirmRestoreModal {
-        align: center middle;
-    }
-
-    #restore_dialog {
-        width: 66;
-        max-width: 90%;
-        height: auto;
-        background: $surface;
-        border: thick $warning;
-        padding: 1 2;
-    }
-
-    #restore_title {
-        text-style: bold;
-        color: $warning;
-        margin-bottom: 1;
-    }
-
-    #restore_buttons {
-        height: auto;
-        align-horizontal: right;
-        margin-top: 1;
-    }
-
-    #restore_buttons Button {
-        margin-left: 1;
-    }
-    """
-
-    def __init__(self, zshrc_path: Path, dry_run: bool = False) -> None:
-        super().__init__()
-        self.zshrc_path = zshrc_path
-        self.dry_run = dry_run
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="restore_dialog"):
-            yield Label("Restore Latest Backup", id="restore_title", markup=False)
-            note = (
-                f"Dry-run mode: restore of {self.zshrc_path} will be simulated only."
-                if self.dry_run
-                else f"Restore the newest backup over {self.zshrc_path}?"
-            )
-            yield Static(note, markup=False)
-            with Horizontal(id="restore_buttons"):
-                yield Button("Restore", id="confirm", variant="warning")
-                yield Button("Cancel", id="cancel")
-
-    def on_mount(self) -> None:
-        self.query_one("#confirm", Button).focus()
+        # Focus Cancel by default so rapid double-Enter never mutates .zshrc.
+        self.query_one("#cancel", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "confirm")
@@ -642,69 +237,20 @@ class HelpModal(ModalScreen[None]):
     ]
 
     CSS = """
-    HelpModal {
-        align: center middle;
-    }
-
-    #help_dialog {
-        width: 72;
-        max-width: 90%;
-        height: auto;
-        max-height: 88%;
-        background: $surface;
-        border: thick $primary;
-        padding: 1 2;
-    }
-
-    #help_title {
-        text-style: bold;
-        color: $primary;
-        margin-bottom: 1;
-    }
-
-    #help_body {
-        overflow-y: auto;
-        max-height: 24;
-    }
-
-    #help_buttons {
-        height: auto;
-        align-horizontal: right;
-        margin-top: 1;
-    }
+    HelpModal { align: center middle; }
+    #help_dialog { width: 72; max-width: 90%; height: auto; max-height: 88%; background: $surface; border: thick $primary; padding: 1 2; }
+    #help_title { text-style: bold; color: $primary; margin-bottom: 1; }
+    #help_body { overflow-y: auto; max-height: 24; }
+    #help_buttons { height: auto; align-horizontal: right; margin-top: 1; }
     """
 
-    _HELP_TEXT = """Navigation:
-  j / Down        Move down one theme
-  k / Up          Move up one theme
-  g / Home        Jump to first theme
-  G / End         Jump to last theme
-  PgUp / PgDn     Jump by page
-  r               Jump to a random theme
-  c               Jump to current active theme
-
-Search & Filters:
-  /               Focus live search input
-  Enter (search)  Return focus to theme list
-  Esc             Clear search and focus theme list
-  t               Cycle filter: All -> Installed -> Favorites -> No-NF
-  f               Toggle favorite (saved in XDG state)
-
-Preview & Actions:
-  s               Toggle simulated exit status (0 / 1)
-  d               Toggle simulated git repo state (dirty / clean)
-  Enter (list)    Open confirmation modal & apply theme
-  u               Restore latest .zshrc backup
-  ?               Show this help dialog
-  q               Quit
-
-Badges:
-  ★ (active)      Currently set in .zshrc
-  ♥               Saved favorite
-  [NF]            Uses Nerd Font / Powerline glyphs
-
-After applying a theme, reload your shell with:
-  omz reload   or   exec zsh"""
+    _HELP_TEXT = (
+        "Navigation: j/Down, k/Up, g/Home (top), G/End (bottom), PgUp/PgDn, r (random), c (active)\n"
+        "Search & Filters: / (search), Enter in search (list), Esc (clear), t (All/Installed/Favorites/No-NF), f (fav)\n"
+        "Preview & Actions: s (exit 0/1), d (git dirty/clean), Enter (apply), u (undo/.zshrc restore), ? (help), q (quit)\n"
+        "Badges: ★ (active) = set in .zshrc | ♥ = favorite | [NF] = Nerd Font / Powerline glyphs\n"
+        "Reload shell after apply:  omz reload   or   exec zsh"
+    )
 
     def compose(self) -> ComposeResult:
         with Vertical(id="help_dialog"):
@@ -726,12 +272,7 @@ After applying a theme, reload your shell with:
 class ThemePreviewApp(App[None]):
     """ZSH Theme Preview TUI."""
 
-    FILTER_MODES: ClassVar[tuple[str, ...]] = (
-        "all",
-        "installed",
-        "favorites",
-        "no_nf",
-    )
+    FILTER_MODES: ClassVar[tuple[str, ...]] = ("all", "installed", "favorites", "no_nf")
     FILTER_LABELS: ClassVar[dict[str, str]] = {
         "all": "All",
         "installed": "Installed",
@@ -740,104 +281,24 @@ class ThemePreviewApp(App[None]):
     }
 
     CSS = """
-    Screen {
-        background: $surface;
-    }
-
-    #nf_banner {
-        height: auto;
-        padding: 0 1;
-        background: $warning-darken-2;
-        color: $text;
-        display: none;
-    }
-
-    #nf_banner.visible {
-        display: block;
-    }
-
-    #nf_banner.detected {
-        background: $primary-darken-2;
-    }
-
-    #main_container {
-        layout: horizontal;
-        height: 1fr;
-    }
-
-    #sidebar {
-        width: 36;
-        height: 100%;
-        background: $surface;
-        border-right: vkey $primary;
-    }
-
-    #search_input {
-        margin: 0 1;
-    }
-
-    #theme_count {
-        padding: 0 1;
-        color: $text-muted;
-        height: auto;
-    }
-
-    #theme_list {
-        height: 1fr;
-        scrollbar-gutter: stable;
-    }
-
-    #preview_container {
-        height: 100%;
-        width: 1fr;
-        padding: 0 1;
-        background: black;
-        color: white;
-    }
-
-    #preview_meta {
-        height: auto;
-        color: $text-muted;
-        border-bottom: solid $primary-darken-2;
-        padding: 0 0 1 0;
-    }
-
-    #preview_output {
-        height: 1fr;
-        width: 1fr;
-        padding: 1 0;
-    }
-
-    ListItem {
-        padding: 0 1;
-        color: $text;
-    }
-
-    ListItem:hover {
-        background: $boost;
-    }
-
-    Header {
-        background: $surface-darken-1;
-        color: $text-muted;
-        dock: top;
-        height: 1;
-    }
-
-    Footer {
-        background: $surface-darken-1;
-        color: $text-muted;
-        dock: bottom;
-        height: 1;
-    }
-
-    Label.header {
-        background: $surface;
-        color: $primary;
-        text-style: bold;
-        padding: 0 1;
-        border-bottom: solid $primary;
-    }
+    Screen { background: $surface; }
+    #nf_banner { height: auto; padding: 0 1; background: $warning-darken-2; color: $text; display: none; }
+    #nf_banner.visible { display: block; }
+    #nf_banner.detected { background: $primary-darken-2; }
+    #main_container { layout: horizontal; height: 1fr; }
+    #sidebar { width: 36; max-width: 45%; min-width: 14; height: 100%; background: $surface; border-right: vkey $primary; }
+    #search_input { margin: 0 1; }
+    #theme_count { padding: 0 1; color: $text-muted; height: auto; }
+    #theme_list { height: 1fr; scrollbar-gutter: stable; }
+    #preview_container { height: 100%; width: 1fr; padding: 0 1; background: black; color: white; }
+    #preview_meta { height: auto; max-height: 3; overflow-y: hidden; color: $text-muted; border-bottom: solid $primary-darken-2; padding: 0; }
+    #preview_output { height: 1fr; width: 1fr; padding: 0; }
+    ListItem { padding: 0 1; color: $text; }
+    ListItem:hover { background: $boost; }
+    Header, Footer { background: $surface-darken-1; color: $text-muted; height: 1; }
+    Header { dock: top; }
+    Footer { dock: bottom; }
+    Label.header { background: $surface; color: $primary; text-style: bold; padding: 0 1; border-bottom: solid $primary; }
     """
 
     BINDINGS: ClassVar[list[Binding]] = [
@@ -874,7 +335,7 @@ class ThemePreviewApp(App[None]):
     ) -> None:
         super().__init__()
         self.sandbox = sandbox if sandbox is not None else SandboxManager()
-        self.discovery = discovery if discovery is not None else _make_discovery()
+        self.discovery = discovery if discovery is not None else create_discovery()
         self.preview_engine = (
             preview_engine
             if preview_engine is not None
@@ -894,7 +355,7 @@ class ThemePreviewApp(App[None]):
         self.themes: list[str] = []
         self.filtered_themes: list[str] = []
         self.favorites: set[str] = load_favorites(self.favorites_path)
-        self.active_theme: str | None = _get_current_theme(self.apply_engine)
+        self.active_theme: str | None = None
         self.exit_code: int = 0
         self.dirty_git: bool = True
         self.filter_index: int = 0
@@ -927,23 +388,18 @@ class ThemePreviewApp(App[None]):
     async def on_mount(self) -> None:
         """Load local themes immediately and start background workers."""
         self.sandbox.setup()
-        self.themes = _scan_local_themes(self.discovery)
+        self.active_theme = self.apply_engine.get_current_theme()
+        self.themes = sorted(set(self.discovery.scan_local_themes()))
         await self._rebuild_list(preferred_theme=self.active_theme)
         self.query_one("#theme_list", ThemeListView).focus()
 
         self.run_worker(
-            self._detect_nerd_font_task(),
-            exclusive=True,
-            group="font_check",
+            self._detect_nerd_font_task(), exclusive=True, group="font_check"
         )
         if self.fetch_remote:
             self._remote_loading = True
             self._update_theme_count()
-            self.run_worker(
-                self._fetch_remote_task(),
-                exclusive=True,
-                group="remote",
-            )
+            self.run_worker(self._fetch_remote_task(), exclusive=True, group="remote")
 
     def on_unmount(self) -> None:
         """Cancel pending timers and clean up sandbox on exit."""
@@ -962,8 +418,8 @@ class ThemePreviewApp(App[None]):
         if theme_name in self._runtime_nf_themes:
             return True
         if theme_name not in self._metadata_cache:
-            self._metadata_cache[theme_name] = _get_theme_metadata(
-                self.discovery, theme_name
+            self._metadata_cache[theme_name] = dict(
+                self.discovery.get_theme_metadata(theme_name)
             )
         return bool(self._metadata_cache[theme_name].get("uses_nerd_font", False))
 
@@ -984,7 +440,7 @@ class ThemePreviewApp(App[None]):
         for name in self.themes:
             if query and query not in name.lower():
                 continue
-            if mode == "installed" and _get_theme_source(self.discovery, name) not in (
+            if mode == "installed" and self.discovery.get_theme_source(name) not in (
                 "builtin",
                 "custom",
             ):
@@ -999,19 +455,17 @@ class ThemePreviewApp(App[None]):
     def _update_theme_count(self) -> None:
         if not self.is_mounted:
             return
-        mode_label = self.FILTER_LABELS[self._current_filter_mode()]
+        label = self.FILTER_LABELS[self._current_filter_mode()]
         suffix = " (loading remote...)" if self._remote_loading else ""
-        text = f"{len(self.filtered_themes)}/{len(self.themes)} [{mode_label}]{suffix}"
-        self.query_one("#theme_count", Label).update(text)
+        self.query_one("#theme_count", Label).update(
+            f"{len(self.filtered_themes)}/{len(self.themes)} [{label}]{suffix}"
+        )
 
     def _get_highlighted_theme(self) -> str | None:
         if not self.is_mounted:
             return None
-        list_view = self.query_one("#theme_list", ThemeListView)
-        child = list_view.highlighted_child
-        if isinstance(child, ThemeItem):
-            return child.theme_name
-        return None
+        child = self.query_one("#theme_list", ThemeListView).highlighted_child
+        return child.theme_name if isinstance(child, ThemeItem) else None
 
     async def _rebuild_list(
         self,
@@ -1048,10 +502,11 @@ class ThemePreviewApp(App[None]):
         if seq != self._list_rebuild_seq:
             return
 
-        target_index = 0
-        if target_theme and target_theme in self.filtered_themes:
-            target_index = self.filtered_themes.index(target_theme)
-        list_view.index = target_index
+        list_view.index = (
+            self.filtered_themes.index(target_theme)
+            if target_theme and target_theme in self.filtered_themes
+            else 0
+        )
 
     def _clear_preview_empty(self) -> None:
         self.query_one("#preview_meta", Static).update("No matching themes")
@@ -1074,7 +529,7 @@ class ThemePreviewApp(App[None]):
     async def _fetch_remote_task(self) -> None:
         worker = get_current_worker()
         try:
-            remote = await asyncio.to_thread(_fetch_remote_themes, self.discovery)
+            remote = await asyncio.to_thread(self.discovery.fetch_remote_themes)
         except (OSError, RuntimeError, ValueError) as exc:
             logger.warning("Background remote fetch failed: %s", exc)
             remote = []
@@ -1101,11 +556,7 @@ class ThemePreviewApp(App[None]):
             self._schedule_preview(current)
 
     def _schedule_preview(
-        self,
-        theme_name: str,
-        delay: float = 0.08,
-        *,
-        immediate: bool = False,
+        self, theme_name: str, delay: float = 0.08, *, immediate: bool = False
     ) -> None:
         if self._preview_timer is not None:
             self._preview_timer.stop()
@@ -1114,8 +565,7 @@ class ThemePreviewApp(App[None]):
             self._start_preview_worker(theme_name)
         else:
             self._preview_timer = self.set_timer(
-                delay,
-                lambda name=theme_name: self._start_preview_worker(name),
+                delay, lambda name=theme_name: self._start_preview_worker(name)
             )
 
     def _start_preview_worker(self, theme_name: str) -> None:
@@ -1126,9 +576,7 @@ class ThemePreviewApp(App[None]):
             f"Rendering preview for {theme_name}..."
         )
         self.run_worker(
-            self._generate_preview_task(theme_name),
-            exclusive=True,
-            group="preview",
+            self._generate_preview_task(theme_name), exclusive=True, group="preview"
         )
 
     def _update_nf_banner(self, theme_name: str, uses_nf: bool) -> None:
@@ -1137,23 +585,14 @@ class ThemePreviewApp(App[None]):
             banner.remove_class("visible", "detected")
             banner.update("")
             return
+        banner.set_class(self._nerd_font_installed is True, "detected")
         if self._nerd_font_installed is False:
-            banner.remove_class("detected")
-            banner.update(
-                f"Warning: '{theme_name}' uses Nerd Font / Powerline glyphs, "
-                "and no Nerd Font was detected on this system."
-            )
+            msg = f"Warning: '{theme_name}' uses Nerd Font / Powerline glyphs, and no Nerd Font was detected on this system."
         elif self._nerd_font_installed is True:
-            banner.add_class("detected")
-            banner.update(
-                f"Info: '{theme_name}' uses Nerd Font / Powerline glyphs (Nerd Font detected)."
-            )
+            msg = f"Info: '{theme_name}' uses Nerd Font / Powerline glyphs (Nerd Font detected)."
         else:
-            banner.remove_class("detected")
-            banner.update(
-                f"Note: '{theme_name}' uses Nerd Font / Powerline glyphs "
-                "(host font check unavailable)."
-            )
+            msg = f"Note: '{theme_name}' uses Nerd Font / Powerline glyphs (host font check unavailable)."
+        banner.update(msg)
         banner.add_class("visible")
 
     async def _generate_preview_task(self, theme_name: str) -> None:
@@ -1162,21 +601,14 @@ class ThemePreviewApp(App[None]):
         width = max(40, preview_pane.size.width)
         try:
             result = await asyncio.to_thread(
-                _generate_preview_details,
-                self.preview_engine,
+                self.preview_engine.generate_preview_details,
                 theme_name,
-                width,
-                self.exit_code,
-                self.dirty_git,
-                self.color_mode,
+                width=width,
+                exit_code=self.exit_code,
+                dirty_git=self.dirty_git,
+                color_mode=self.color_mode,
             )
-        except (
-            OSError,
-            RuntimeError,
-            ValueError,
-            LookupError,
-            subprocess.SubprocessError,
-        ) as exc:
+        except _TASK_ERRORS as exc:
             if worker.is_cancelled:
                 return
             self.query_one("#preview_meta", Static).update(
@@ -1198,7 +630,7 @@ class ThemePreviewApp(App[None]):
         uses_nf = result.uses_nerd_font or self._is_nerd_font_theme(theme_name)
         self._update_nf_banner(theme_name, uses_nf)
 
-        source = _get_theme_source(self.discovery, theme_name)
+        source = self.discovery.get_theme_source(theme_name)
         git_state = "dirty" if self.dirty_git else "clean"
         perf = "cached" if result.cached else f"{result.elapsed_ms:.0f}ms"
         self.query_one("#preview_meta", Static).update(
@@ -1214,8 +646,7 @@ class ThemePreviewApp(App[None]):
             preview_pane.update(Text.from_ansi(result.output))
 
     def _refresh_visible_item_badge(self, theme_name: str) -> None:
-        list_view = self.query_one("#theme_list", ThemeListView)
-        for child in list_view.children:
+        for child in self.query_one("#theme_list", ThemeListView).children:
             if isinstance(child, ThemeItem) and child.theme_name == theme_name:
                 child.update_label(self._format_item_label(theme_name))
                 break
@@ -1223,51 +654,55 @@ class ThemePreviewApp(App[None]):
     def _search_has_focus(self) -> bool:
         return self.query_one("#search_input", Input).has_focus
 
+    def _active_theme_list(self) -> ThemeListView | None:
+        if not self.filtered_themes or self._search_has_focus():
+            return None
+        return self.query_one("#theme_list", ThemeListView)
+
     def action_cursor_down(self) -> None:
-        if self.filtered_themes and not self._search_has_focus():
-            self.query_one("#theme_list", ThemeListView).action_cursor_down()
+        if (lv := self._active_theme_list()) is not None:
+            lv.action_cursor_down()
 
     def action_cursor_up(self) -> None:
-        if self.filtered_themes and not self._search_has_focus():
-            self.query_one("#theme_list", ThemeListView).action_cursor_up()
+        if (lv := self._active_theme_list()) is not None:
+            lv.action_cursor_up()
 
     def action_cursor_top(self) -> None:
-        if self.filtered_themes and not self._search_has_focus():
-            self.query_one("#theme_list", ThemeListView).index = 0
+        if (lv := self._active_theme_list()) is not None:
+            lv.index = 0
 
     def action_cursor_bottom(self) -> None:
-        if self.filtered_themes and not self._search_has_focus():
-            list_view = self.query_one("#theme_list", ThemeListView)
-            list_view.index = len(self.filtered_themes) - 1
+        if (lv := self._active_theme_list()) is not None:
+            lv.index = len(self.filtered_themes) - 1
+
+    def _move_page(self, direction: int) -> None:
+        if (lv := self._active_theme_list()) is None:
+            return
+        step = max(1, lv.size.height - 1) if lv.size.height > 1 else 10
+        current = lv.index if lv.index is not None else 0
+        lv.index = max(
+            0, min(len(self.filtered_themes) - 1, current + direction * step)
+        )
 
     def action_page_up(self) -> None:
-        if not self.filtered_themes or self._search_has_focus():
-            return
-        list_view = self.query_one("#theme_list", ThemeListView)
-        step = max(1, list_view.size.height - 1) if list_view.size.height > 1 else 10
-        current = list_view.index if list_view.index is not None else 0
-        list_view.index = max(0, current - step)
+        self._move_page(-1)
 
     def action_page_down(self) -> None:
-        if not self.filtered_themes or self._search_has_focus():
-            return
-        list_view = self.query_one("#theme_list", ThemeListView)
-        step = max(1, list_view.size.height - 1) if list_view.size.height > 1 else 10
-        current = list_view.index if list_view.index is not None else 0
-        list_view.index = min(len(self.filtered_themes) - 1, current + step)
+        self._move_page(1)
 
     def action_focus_search(self) -> None:
         self.query_one("#search_input", Input).focus()
 
     async def action_clear_or_focus_list(self) -> None:
         search = self.query_one("#search_input", Input)
-        if search.value:
+        if search.value or self.search_query:
+            self.search_query = ""
             search.value = ""
             await self._rebuild_list(preserve_selection=True)
         self.query_one("#theme_list", ThemeListView).focus()
 
     async def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "search_input":
+        if event.input.id == "search_input" and event.value != self.search_query:
             self.search_query = event.value
             await self._rebuild_list(preserve_selection=True)
 
@@ -1280,41 +715,37 @@ class ThemePreviewApp(App[None]):
         await self._rebuild_list(preserve_selection=True)
 
     async def action_toggle_favorite(self) -> None:
-        current = self._get_highlighted_theme()
-        if not current:
+        if not (current := self._get_highlighted_theme()):
             return
-        if current in self.favorites:
-            self.favorites.remove(current)
-            msg = f"Removed '{current}' from favorites."
-        else:
-            self.favorites.add(current)
-            msg = f"Added '{current}' to favorites."
-
+        added = current not in self.favorites
+        self.favorites.add(current) if added else self.favorites.remove(current)
         try:
             save_favorites(self.favorites_path, self.favorites)
         except OSError as exc:
             self.notify(
-                f"Could not save favorites: {exc}",
-                title="Warning",
-                severity="warning",
+                f"Could not save favorites: {exc}", title="Warning", severity="warning"
             )
-
         if self._current_filter_mode() == "favorites":
             await self._rebuild_list(preserve_selection=True)
         else:
             self._refresh_visible_item_badge(current)
-        self.notify(msg, title="Favorites", timeout=2)
+        verb = "Added" if added else "Removed"
+        prep = "to" if added else "from"
+        self.notify(
+            f"{verb} '{current}' {prep} favorites.", title="Favorites", timeout=2
+        )
 
     def action_random_theme(self) -> None:
         if not self.filtered_themes:
             return
-        list_view = self.query_one("#theme_list", ThemeListView)
-        current_idx = list_view.index if list_view.index is not None else -1
+        lv = self.query_one("#theme_list", ThemeListView)
         if len(self.filtered_themes) == 1:
-            list_view.index = 0
+            lv.index = 0
             return
-        choices = [i for i in range(len(self.filtered_themes)) if i != current_idx]
-        list_view.index = random.choice(choices)
+        cur = lv.index if lv.index is not None else -1
+        lv.index = random.choice(
+            [i for i in range(len(self.filtered_themes)) if i != cur]
+        )
 
     async def action_jump_current(self) -> None:
         if not self.active_theme:
@@ -1336,136 +767,144 @@ class ThemePreviewApp(App[None]):
             timeout=3,
         )
 
+    def _refresh_highlighted_preview(self) -> None:
+        if (current := self._get_highlighted_theme()) is not None:
+            self._schedule_preview(current, immediate=True)
+
     def action_toggle_exit_code(self) -> None:
         self.exit_code = 1 if self.exit_code == 0 else 0
-        current = self._get_highlighted_theme()
-        if current:
-            self._schedule_preview(current, immediate=True)
+        self._refresh_highlighted_preview()
 
     def action_toggle_dirty_git(self) -> None:
         self.dirty_git = not self.dirty_git
-        current = self._get_highlighted_theme()
-        if current:
-            self._schedule_preview(current, immediate=True)
+        self._refresh_highlighted_preview()
 
     def action_show_help(self) -> None:
         self.push_screen(HelpModal())
 
+    def _can_modify_zshrc(self, action_label: str) -> bool:
+        if self.no_apply:
+            msg, title = f"{action_label} disabled (--no-apply mode).", "Read-Only"
+        elif self._apply_in_progress:
+            msg, title = "An apply or restore task is already running.", "Busy"
+        else:
+            return True
+        self.notify(msg, title=title, severity="warning", timeout=3)
+        return False
+
+    def _start_zshrc_mutation(
+        self,
+        working_msg: str,
+        action: Callable[[], str],
+        resolve_active: Callable[[], str | None],
+        success_title: str,
+        error_prefix: str,
+    ) -> None:
+        self._apply_in_progress = True
+        self.notify(working_msg, title="Working", timeout=2)
+
+        async def _worker() -> None:
+            try:
+                msg = await asyncio.to_thread(action)
+                if self.dry_run:
+                    self.notify(
+                        f"Dry-run (no files modified):\n{msg}",
+                        title="Dry-Run",
+                        severity="information",
+                        timeout=8,
+                    )
+                else:
+                    self.active_theme = resolve_active()
+                    await self._rebuild_list(preserve_selection=True)
+                    self.notify(
+                        f"{msg}\nReload shell: omz reload  (or: exec zsh)",
+                        title=success_title,
+                        severity="information",
+                        timeout=8,
+                    )
+            except _TASK_ERRORS as exc:
+                logger.exception("%s", error_prefix)
+                self.notify(
+                    f"{error_prefix}: {exc}",
+                    title="Error",
+                    severity="error",
+                    timeout=10,
+                )
+            finally:
+                self._apply_in_progress = False
+
+        self.run_worker(_worker(), exclusive=True, group="apply")
+
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         """Open confirmation modal before applying selected theme."""
-        if not isinstance(event.item, ThemeItem):
+        if not isinstance(event.item, ThemeItem) or not self._can_modify_zshrc("Apply"):
             return
-        if self.no_apply:
-            self.notify(
-                "Apply disabled (--no-apply mode).",
-                title="Read-Only",
-                severity="warning",
-                timeout=3,
+        name = event.item.theme_name
+        source = self.discovery.get_theme_source(name)
+        cached = self.discovery.is_cached(name)
+        zshrc = self.apply_engine.resolve_zshrc_path()
+        remote_note = (
+            " (will download from remote first)"
+            if source == "remote" and not cached
+            else ""
+        )
+        backup_note = (
+            "Dry-run mode: no files will be modified."
+            if self.dry_run
+            else f"A timestamped backup of {zshrc} will be created first."
+        )
+        title = f"{'Dry-Run Apply' if self.dry_run else 'Apply Theme'}: {name}"
+        if source == "remote" and not cached:
+            details: str | None = (
+                f"Remote theme '{name}' will be downloaded upon confirmation."
             )
-            return
-        if self._apply_in_progress:
-            self.notify(
-                "An apply or restore task is already running.",
-                title="Busy",
-                severity="warning",
-                timeout=3,
-            )
-            return
-
-        theme_name = event.item.theme_name
-        source = _get_theme_source(self.discovery, theme_name)
-        cached = _is_theme_cached(self.discovery, theme_name)
-        zshrc_path = _resolve_zshrc_path(self.apply_engine)
-        diff_text = _preview_diff(self.apply_engine, theme_name)
-
+        else:
+            try:
+                details = self.apply_engine.preview_diff(name) or None
+            except _TASK_ERRORS as exc:
+                details = f"Diff unavailable: {exc}"
         self.push_screen(
-            ConfirmApplyModal(
-                theme_name=theme_name,
-                zshrc_path=zshrc_path,
-                source=source,
-                cached=cached,
-                diff_text=diff_text,
-                dry_run=self.dry_run,
+            ConfirmModal(
+                title=title,
+                body=f"Source: {source}{remote_note}\nTarget: {zshrc}\n{backup_note}",
+                details=details,
+                confirm_label="Dry-Run" if self.dry_run else "Apply",
             ),
-            callback=lambda confirmed: self._handle_apply_confirm(
-                theme_name, confirmed
-            ),
+            callback=lambda ok: self._confirm_apply(name, ok),
         )
 
-    def _handle_apply_confirm(self, theme_name: str, confirmed: bool | None) -> None:
+    def _confirm_apply(self, theme_name: str, confirmed: bool | None) -> None:
         if not confirmed:
             return
-        self._apply_in_progress = True
         verb = "Simulating dry-run for" if self.dry_run else "Applying"
-        self.notify(f"{verb} '{theme_name}'...", title="Working", timeout=2)
-        self.run_worker(
-            self._apply_theme_task(theme_name),
-            exclusive=True,
-            group="apply",
+        self._start_zshrc_mutation(
+            f"{verb} '{theme_name}'...",
+            lambda: self.apply_engine.apply_theme(theme_name, dry_run=self.dry_run),
+            lambda: theme_name,
+            "Success",
+            f"Error applying '{theme_name}'",
         )
-
-    async def _apply_theme_task(self, theme_name: str) -> None:
-        try:
-            msg = await asyncio.to_thread(
-                _apply_theme, self.apply_engine, theme_name, self.dry_run
-            )
-            if self.dry_run:
-                self.notify(
-                    f"Dry-run (no files modified):\n{msg}",
-                    title="Dry-Run",
-                    severity="information",
-                    timeout=8,
-                )
-            else:
-                self.active_theme = theme_name
-                await self._rebuild_list(preserve_selection=True)
-                self.notify(
-                    f"{msg}\nReload shell: omz reload  (or: exec zsh)",
-                    title="Success",
-                    severity="information",
-                    timeout=8,
-                )
-        except (
-            OSError,
-            RuntimeError,
-            ValueError,
-            LookupError,
-            subprocess.SubprocessError,
-        ) as exc:
-            logger.exception("Error applying theme %s", theme_name)
-            self.notify(
-                f"Error applying '{theme_name}': {exc}",
-                title="Error",
-                severity="error",
-                timeout=10,
-            )
-        finally:
-            self._apply_in_progress = False
 
     def action_restore_backup(self) -> None:
-        if self.no_apply:
-            self.notify(
-                "Restore disabled (--no-apply mode).",
-                title="Read-Only",
-                severity="warning",
-                timeout=3,
-            )
+        if not self._can_modify_zshrc("Restore"):
             return
-        if self._apply_in_progress:
-            self.notify(
-                "An apply or restore task is already running.",
-                title="Busy",
-                severity="warning",
-                timeout=3,
-            )
-            return
-        zshrc_path = _resolve_zshrc_path(self.apply_engine)
+        zshrc_path = self.apply_engine.resolve_zshrc_path()
+        body = (
+            f"Dry-run mode: restore of {zshrc_path} will be simulated only."
+            if self.dry_run
+            else f"Restore the newest backup over {zshrc_path}?"
+        )
         self.push_screen(
-            ConfirmRestoreModal(zshrc_path=zshrc_path, dry_run=self.dry_run),
-            callback=self._handle_restore_confirm,
+            ConfirmModal(
+                title="Restore Latest Backup",
+                body=body,
+                confirm_label="Restore",
+                confirm_variant="warning",
+            ),
+            callback=self._confirm_restore,
         )
 
-    def _handle_restore_confirm(self, confirmed: bool | None) -> None:
+    def _confirm_restore(self, confirmed: bool | None) -> None:
         if not confirmed:
             return
         if self.dry_run:
@@ -1476,288 +915,32 @@ class ThemePreviewApp(App[None]):
                 timeout=5,
             )
             return
-        self._apply_in_progress = True
-        self.notify("Restoring latest .zshrc backup...", title="Working", timeout=2)
-        self.run_worker(
-            self._restore_backup_task(),
-            exclusive=True,
-            group="apply",
+        self._start_zshrc_mutation(
+            "Restoring latest .zshrc backup...",
+            self.apply_engine.restore_latest_backup,
+            self.apply_engine.get_current_theme,
+            "Restored",
+            "Restore error",
         )
 
-    async def _restore_backup_task(self) -> None:
-        try:
-            msg = await asyncio.to_thread(_restore_latest_backup, self.apply_engine)
-            self.active_theme = _get_current_theme(self.apply_engine)
-            await self._rebuild_list(preserve_selection=True)
-            self.notify(
-                f"{msg}\nReload shell: omz reload  (or: exec zsh)",
-                title="Restored",
-                severity="information",
-                timeout=8,
-            )
-        except (
-            OSError,
-            RuntimeError,
-            ValueError,
-            LookupError,
-            subprocess.SubprocessError,
-        ) as exc:
-            logger.exception("Error restoring .zshrc backup")
-            self.notify(
-                f"Restore error: {exc}",
-                title="Error",
-                severity="error",
-                timeout=10,
-            )
-        finally:
-            self._apply_in_progress = False
+
+def _import_cli() -> Any:
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import cli
+
+    return cli
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for omz-preview."""
-    parser = argparse.ArgumentParser(
-        prog="omz-preview",
-        description="Discover, safely preview, and apply Oh My Zsh themes.",
-    )
-    parser.add_argument(
-        "--version",
-        action="version",
-        version=f"%(prog)s {get_version()}",
-    )
-    parser.add_argument(
-        "--list",
-        action="store_true",
-        help="List discovered themes one per line and exit.",
-    )
-    parser.add_argument(
-        "--theme",
-        metavar="NAME",
-        help="Preview (and apply unless --no-apply/--dry-run) a specific theme.",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview .zshrc changes without modifying files.",
-    )
-    parser.add_argument(
-        "--no-apply",
-        action="store_true",
-        help="Disable modifications to .zshrc.",
-    )
-    parser.add_argument(
-        "--restore",
-        action="store_true",
-        help="Restore the most recent .zshrc backup and exit.",
-    )
-    parser.add_argument(
-        "--check",
-        action="store_true",
-        help="Check environment dependencies (zsh, Oh My Zsh, Nerd Fonts, XDG).",
-    )
-    parser.add_argument(
-        "--color-mode",
-        choices=("auto", "truecolor", "256", "8", "mono"),
-        default="auto",
-        help="Terminal color output mode for previews (default: auto).",
-    )
-    parser.add_argument(
-        "--log-file",
-        metavar="PATH",
-        help="Override error log file path (default: XDG state directory).",
-    )
-    return parser
-
-
-def _run_check() -> int:
-    discovery = _make_discovery()
-    apply_engine = ApplyEngine(discovery)
-    zsh_bin = shutil.which("zsh")
-    zsh_ver = "missing"
-    if zsh_bin:
-        try:
-            proc = subprocess.run(
-                [zsh_bin, "--version"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
-            zsh_ver = proc.stdout.strip() or zsh_bin
-        except (OSError, subprocess.SubprocessError):
-            zsh_ver = zsh_bin
-
-    omz_path, custom_path = _omz_and_custom_dirs(discovery)
-    zshrc_path = _resolve_zshrc_path(apply_engine)
-    nf_installed = detect_nerd_font_installed()
-    nf_label = (
-        "detected"
-        if nf_installed is True
-        else ("not detected" if nf_installed is False else "unknown")
-    )
-
-    print(f"zsh: {zsh_ver} ({zsh_bin or 'NOT FOUND'})")
-    print(f"oh-my-zsh: {omz_path} ({'present' if omz_path.exists() else 'missing'})")
-    print(
-        f"custom_dir: {custom_path} ({'present' if custom_path.exists() else 'missing'})"
-    )
-    print(f"zshrc: {zshrc_path} ({'present' if zshrc_path.exists() else 'missing'})")
-    if zshrc_path.is_symlink():
-        print(f"zshrc_target: {zshrc_path.resolve()}")
-    print(f"nerd_font: {nf_label}")
-    print(f"xdg_state: {get_xdg_state_dir()}")
-    print(f"xdg_cache: {get_xdg_cache_dir()}")
-    return 0 if zsh_bin else 1
-
-
-def _run_list() -> int:
-    discovery = _make_discovery()
-    themes = set(_scan_local_themes(discovery))
-    try:
-        themes.update(_fetch_remote_themes(discovery))
-    except (OSError, RuntimeError, ValueError) as exc:
-        logger.warning("Remote theme listing failed: %s", exc)
-    for name in sorted(themes):
-        print(name)
-    return 0
-
-
-def _run_restore(dry_run: bool, no_apply: bool) -> int:
-    if no_apply:
-        print("Error: --restore cannot be combined with --no-apply.", file=sys.stderr)
-        return 1
-    discovery = _make_discovery()
-    apply_engine = ApplyEngine(discovery)
-    if dry_run:
-        zshrc = _resolve_zshrc_path(apply_engine)
-        print(f"Dry-run: would restore latest backup for {zshrc}")
-        return 0
-    try:
-        msg = _restore_latest_backup(apply_engine)
-    except (
-        OSError,
-        RuntimeError,
-        ValueError,
-        LookupError,
-        subprocess.SubprocessError,
-    ) as exc:
-        print(f"Error restoring backup: {exc}", file=sys.stderr)
-        return 1
-    print(msg)
-    print("Run 'omz reload' or 'exec zsh' to reload your shell.")
-    return 0
-
-
-def _run_headless_theme(
-    theme_name: str,
-    *,
-    dry_run: bool,
-    no_apply: bool,
-    color_mode: str,
-) -> int:
-    if not _is_valid_theme_name(theme_name):
-        print(f"Error: Invalid theme name '{theme_name}'.", file=sys.stderr)
-        return 1
-
-    discovery = _make_discovery()
-    local_themes = set(_scan_local_themes(discovery))
-    theme_path: Path | None = _find_local_theme_file(discovery, theme_name)
-    if theme_path is None and theme_name not in local_themes:
-        try:
-            theme_path = discovery.get_theme_path(theme_name)
-        except (OSError, RuntimeError, ValueError) as exc:
-            print(f"Error resolving theme '{theme_name}': {exc}", file=sys.stderr)
-            return 1
-
-    if theme_path is None or not Path(theme_path).is_file():
-        print(f"Error: Theme '{theme_name}' not found.", file=sys.stderr)
-        return 1
-
-    sandbox = SandboxManager()
-    preview_engine = PreviewEngine(sandbox, discovery)
-    apply_engine = ApplyEngine(discovery)
-    width = max(40, shutil.get_terminal_size((80, 24)).columns)
-
-    sandbox.setup()
-    try:
-        result = _generate_preview_details(
-            preview_engine,
-            theme_name,
-            width=width,
-            exit_code=0,
-            dirty_git=True,
-            color_mode=color_mode,
-        )
-    finally:
-        try:
-            sandbox.cleanup()
-        except OSError as exc:
-            logger.warning("Sandbox cleanup error: %s", exc)
-
-    if result.error and not result.output:
-        print(f"Error generating preview: {result.error}", file=sys.stderr)
-        return 1
-
-    rendered = (
-        Text.from_ansi(result.output).plain if color_mode == "mono" else result.output
-    )
-    print(rendered)
-
-    if no_apply:
-        return 0
-
-    try:
-        msg = _apply_theme(apply_engine, theme_name, dry_run=dry_run)
-    except (
-        OSError,
-        RuntimeError,
-        ValueError,
-        LookupError,
-        subprocess.SubprocessError,
-    ) as exc:
-        print(f"Error applying theme '{theme_name}': {exc}", file=sys.stderr)
-        return 1
-
-    print(msg)
-    if not dry_run:
-        print("Run 'omz reload' or 'exec zsh' to reload your shell.")
-    return 0
+    return _import_cli().build_parser()
 
 
 def main(argv: list[str] | None = None) -> int:
     """Main CLI and TUI entrypoint."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    configure_logging(args.log_file)
-
-    if args.check:
-        return _run_check()
-    if args.list:
-        return _run_list()
-    if args.restore:
-        return _run_restore(dry_run=args.dry_run, no_apply=args.no_apply)
-    if args.theme is not None:
-        return _run_headless_theme(
-            args.theme,
-            dry_run=args.dry_run,
-            no_apply=args.no_apply,
-            color_mode=args.color_mode,
-        )
-
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print(
-            "Error: Interactive TUI requires a TTY terminal. "
-            "Use --list, --theme, --check, or --help for non-interactive usage.",
-            file=sys.stderr,
-        )
-        return 1
-
-    app = ThemePreviewApp(
-        dry_run=args.dry_run,
-        no_apply=args.no_apply,
-        color_mode=args.color_mode,
-    )
-    app.run()
-    return 0
+    return int(_import_cli().main(argv))
 
 
 if __name__ == "__main__":
