@@ -14,12 +14,17 @@ Queried `https://api.github.com/repos/Odraude-2/omyzsh-theme-pickerv2/issues?sta
 
 ## 2. GitHub Write Access Probe (Exact Command & Output)
 
-No `gh` CLI binary, `GH_TOKEN`/`GITHUB_TOKEN` environment variables, `~/.config/gh` session, or git HTTPS credentials are present in this environment. A non-destructive `POST` probe to the GitHub Issues API returned `HTTP/2 401 Requires authentication`:
+No `gh` CLI binary, `GH_TOKEN`/`GITHUB_TOKEN` environment variables, `~/.config/gh` session, or git HTTPS credentials are present in this environment. Both initial (`2026-11-26T06:47:25Z`) and final closeout (`2026-11-28T05:07:56Z`) non-destructive probes confirmed that remote write permissions for **GitHub Issues**, **git push**, and **Pull Request creation** are unavailable:
+
+### 2.1 Final Closeout Re-Verification (`2026-11-28T05:07:54Z`)
 
 ```text
 $ which gh 2>&1 || echo "gh: not installed"
 which: no gh in (/home/eduardo/.gemini/antigravity/bin:/home/eduardo/.config/Antigravity/bin:/home/eduardo/.local/bin:/home/eduardo/.local/bin:/home/eduardo/.opencode/bin:/home/eduardo/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/lib/jvm/default/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/home/eduardo/.spicetify:/home/eduardo/.npm-global/bin:/home/eduardo/.local/flutter/bin)
 gh: not installed
+
+$ gh auth status 2>&1 || true
+bash: line 5: gh: command not found
 
 $ env | grep -iE '^(gh|github)_' || echo "no GH_*/GITHUB_* env vars"
 no GH_*/GITHUB_* env vars
@@ -31,6 +36,14 @@ $ GIT_TERMINAL_PROMPT=0 git credential fill <<'EOF' 2>&1 || true
 protocol=https
 host=github.com
 EOF
+fatal: could not read Username for 'https://github.com': terminal prompts disabled
+
+$ GIT_TERMINAL_PROMPT=0 git -C /home/eduardo/teamwork_projects/omyzsh_theme_pickerv2 ls-remote origin 2>&1 || true
+6f732f84f6f59fd1d977b7d58f891e2f44828e0b	HEAD
+6f732f84f6f59fd1d977b7d58f891e2f44828e0b	refs/heads/main
+516a713639a7a6009d96679226cef99bdba3a258	refs/tags/v1.0.0
+
+$ GIT_TERMINAL_PROMPT=0 git -C /home/eduardo/teamwork_projects/omyzsh_theme_pickerv2 push --dry-run origin main 2>&1 || true
 fatal: could not read Username for 'https://github.com': terminal prompts disabled
 
 $ curl -sS -i -X POST https://api.github.com/repos/Odraude-2/omyzsh-theme-pickerv2/issues -H "Accept: application/vnd.github+json" -d '{}'
@@ -47,14 +60,14 @@ referrer-policy: origin-when-cross-origin, strict-origin-when-cross-origin
 content-security-policy: default-src 'none'
 vary: Accept-Encoding, Accept, X-Requested-With
 server: github.com
-date: Thu, 26 Nov 2026 06:47:25 GMT
+date: Sat, 28 Nov 2026 05:07:56 GMT
 x-ratelimit-limit: 60
-x-ratelimit-remaining: 57
-x-ratelimit-used: 3
+x-ratelimit-remaining: 55
+x-ratelimit-used: 5
 x-ratelimit-resource: core
-x-ratelimit-reset: 1795675807
+x-ratelimit-reset: 1795843343
 content-length: 120
-x-github-request-id: F7C2:119885:2BBEC1E:8A06E1D:6B07D5FC
+x-github-request-id: 1AC2:6648C:A30CB8:201D0B5:6B0A61AB
 x-github-edge-region: iad
 
 {
@@ -64,7 +77,22 @@ x-github-edge-region: iad
 }
 ```
 
-Because remote GitHub write permissions are unavailable, all 8 prioritized, ready-to-submit issue payloads are documented below.
+### 2.2 Initial M0 Probe (`2026-11-26T06:47:25Z`)
+
+```text
+$ curl -sS -i -X POST https://api.github.com/repos/Odraude-2/omyzsh-theme-pickerv2/issues -H "Accept: application/vnd.github+json" -d '{}'
+HTTP/2 401 
+date: Thu, 26 Nov 2026 06:47:25 GMT
+x-github-request-id: F7C2:119885:2BBEC1E:8A06E1D:6B07D5FC
+
+{
+  "message": "Requires authentication",
+  "documentation_url": "https://docs.github.com/rest",
+  "status": "401"
+}
+```
+
+Because remote GitHub write permissions (for both `POST /issues` and `git push` / Pull Requests) remain unavailable, all 8 prioritized, ready-to-submit issue payloads are documented below, and all 6 workstream branches plus the cleanly integrated `main` branch are preserved locally.
 
 ---
 
