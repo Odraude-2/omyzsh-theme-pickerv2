@@ -208,12 +208,16 @@ async def test_tui_preview_toggles_dirty_git_and_exit_code(
             lambda: "Exit: 0" in str(app.query_one("#preview_meta", Static).render()),
             pilot,
         )
+        assert app.exit_code == 0
+        assert app.dirty_git is True
 
         await pilot.press("s")
         await _wait_until(
             lambda: "Exit: 1" in str(app.query_one("#preview_meta", Static).render()),
             pilot,
         )
+        assert app.exit_code == 1
+        assert "Exit: 1" in str(app.query_one("#preview_meta", Static).render())
 
         await pilot.press("d")
         await _wait_until(
@@ -221,6 +225,8 @@ async def test_tui_preview_toggles_dirty_git_and_exit_code(
             in str(app.query_one("#preview_meta", Static).render()),
             pilot,
         )
+        assert app.dirty_git is False
+        assert "Git: clean" in str(app.query_one("#preview_meta", Static).render())
 
 
 @pytest.mark.asyncio
@@ -361,14 +367,42 @@ async def test_tui_scrollable_paging_and_home_end_keys(
 
 @pytest.mark.asyncio
 async def test_tui_safe_teardown_during_pending_preview_timer(
-    isolate_environment: SimpleNamespace, tmp_path: Path
+    isolate_environment: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _make_app(isolate_environment, tmp_path)
+    orig_schedule = app._schedule_preview
+    scheduled: list[str] = []
+
+    def _schedule_pending_timer(
+        theme_name: str, delay: float = 0.08, *, immediate: bool = False
+    ) -> None:
+        scheduled.append(theme_name)
+        orig_schedule(
+            theme_name,
+            delay=delay if immediate else max(delay, 1.0),
+            immediate=immediate,
+        )
+
+    monkeypatch.setattr(app, "_schedule_preview", _schedule_pending_timer)
+    sandbox_path: Path | None = None
+
     async with app.run_test(size=(100, 24)) as pilot:
         await _wait_until(lambda: len(app.filtered_themes) >= 5, pilot)
+        sandbox_path = app.sandbox.base_path
+        assert sandbox_path.exists()
+
+        scheduled.clear()
         await pilot.press("j")
-        # Immediately exit while the 80ms debounce timer / worker may still be queued.
-        assert app._preview_timer is not None or True
+        assert scheduled
+        assert scheduled[-1] == _highlighted_name(app)
+        assert app._preview_timer is not None
+
+    assert not app.is_running
+    assert not app.screen_stack
+    assert app._preview_timer is None
+    assert sandbox_path is not None and not sandbox_path.exists()
 
 
 @pytest.mark.asyncio
@@ -396,3 +430,30 @@ async def test_tui_resolve_zshrc_error_shows_error_notification(
         await pilot.pause(0.05)
         assert len(app.screen_stack) == 1
         assert len(app._notifications) >= 2
+
+
+@pytest.mark.asyncio
+async def test_tui_sync_actions_noop_when_inactive(
+    isolate_environment: SimpleNamespace, tmp_path: Path
+) -> None:
+    app = _make_app(isolate_environment, tmp_path)
+    app.filtered_themes = ["alpha", "robbyrussell"]
+    assert not app._ui_active()
+    assert app._search_has_focus() is False
+    assert app._active_theme_list() is None
+    app.action_focus_search()
+    app.action_random_theme()
+    await app.action_clear_or_focus_list()
+    await app.action_jump_current()
+
+    async with app.run_test(size=(100, 24)) as pilot:
+        await _wait_until(lambda: len(app.filtered_themes) >= 5, pilot)
+        assert app._ui_active()
+
+    assert not app._ui_active()
+    assert app._search_has_focus() is False
+    assert app._active_theme_list() is None
+    app.action_focus_search()
+    app.action_random_theme()
+    await app.action_clear_or_focus_list()
+    await app.action_jump_current()

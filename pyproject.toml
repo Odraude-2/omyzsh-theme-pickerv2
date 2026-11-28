@@ -48,7 +48,7 @@ Repository = "https://github.com/Odraude-2/omyzsh-theme-pickerv2.git"
 Issues = "https://github.com/Odraude-2/omyzsh-theme-pickerv2/issues"
 
 [project.scripts]
-omz-preview = "src.main:main"
+omz-preview = "cli:main"
 
 [tool.setuptools]
 py-modules = ["cli"]

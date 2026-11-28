@@ -469,8 +469,11 @@ class ThemePreviewApp(App[None]):
             result.append(name)
         return result
 
+    def _ui_active(self) -> bool:
+        return bool(self.is_running and self.screen_stack)
+
     def _update_theme_count(self) -> None:
-        if not self.is_mounted or not self.is_running:
+        if not self._ui_active():
             return
         label = self.FILTER_LABELS[self._current_filter_mode()]
         suffix = " (loading remote...)" if self._remote_loading else ""
@@ -482,7 +485,7 @@ class ThemePreviewApp(App[None]):
             return
 
     def _get_highlighted_theme(self) -> str | None:
-        if not self.is_mounted or not self.is_running:
+        if not self._ui_active():
             return None
         try:
             child = self.query_one("#theme_list", ThemeListView).highlighted_child
@@ -496,7 +499,7 @@ class ThemePreviewApp(App[None]):
         preserve_selection: bool = False,
         preferred_theme: str | None = None,
     ) -> None:
-        if not self.is_mounted or not self.is_running:
+        if not self._ui_active():
             return
         self._list_rebuild_seq += 1
         seq = self._list_rebuild_seq
@@ -512,7 +515,7 @@ class ThemePreviewApp(App[None]):
         except NoMatches:
             return
         await list_view.clear()
-        if seq != self._list_rebuild_seq or not self.is_mounted or not self.is_running:
+        if seq != self._list_rebuild_seq or not self._ui_active():
             return
 
         if not self.filtered_themes:
@@ -527,7 +530,7 @@ class ThemePreviewApp(App[None]):
             for name in self.filtered_themes
         ]
         await list_view.extend(items)
-        if seq != self._list_rebuild_seq or not self.is_mounted or not self.is_running:
+        if seq != self._list_rebuild_seq or not self._ui_active():
             return
 
         list_view.index = (
@@ -537,7 +540,7 @@ class ThemePreviewApp(App[None]):
         )
 
     def _clear_preview_empty(self) -> None:
-        if not self.is_mounted or not self.is_running:
+        if not self._ui_active():
             return
         try:
             self.query_one("#preview_meta", Static).update("No matching themes")
@@ -552,11 +555,7 @@ class ThemePreviewApp(App[None]):
 
     async def _detect_nerd_font_task(self) -> None:
         detected = await asyncio.to_thread(detect_nerd_font_installed)
-        if (
-            get_current_worker().is_cancelled
-            or not self.is_mounted
-            or not self.is_running
-        ):
+        if get_current_worker().is_cancelled or not self._ui_active():
             return
         self._nerd_font_installed = detected
         current = self._get_highlighted_theme()
@@ -570,7 +569,7 @@ class ThemePreviewApp(App[None]):
         except (OSError, RuntimeError, ValueError) as exc:
             logger.warning("Background remote fetch failed: %s", exc)
             remote = []
-        if worker.is_cancelled or not self.is_mounted or not self.is_running:
+        if worker.is_cancelled or not self._ui_active():
             return
 
         self._remote_loading = False
@@ -592,7 +591,7 @@ class ThemePreviewApp(App[None]):
     def on_resize(self) -> None:
         """Re-render preview so RPROMPT adapts to terminal width."""
         current = self._get_highlighted_theme()
-        if current and self.is_mounted:
+        if current and self._ui_active():
             self._schedule_preview(current)
 
     def _schedule_preview(
@@ -610,7 +609,7 @@ class ThemePreviewApp(App[None]):
 
     def _start_preview_worker(self, theme_name: str) -> None:
         self._preview_timer = None
-        if not self.is_mounted or not self.is_running:
+        if not self._ui_active():
             return
         try:
             self.query_one("#preview_meta", Static).update(
@@ -623,7 +622,7 @@ class ThemePreviewApp(App[None]):
         )
 
     def _update_nf_banner(self, theme_name: str, uses_nf: bool) -> None:
-        if not self.is_mounted or not self.is_running:
+        if not self._ui_active():
             return
         try:
             banner = self.query_one("#nf_banner", Static)
@@ -645,7 +644,7 @@ class ThemePreviewApp(App[None]):
 
     async def _generate_preview_task(self, theme_name: str) -> None:
         worker = get_current_worker()
-        if not self.is_mounted or not self.is_running:
+        if not self._ui_active():
             return
         try:
             preview_pane = self.query_one("#preview_output", Static)
@@ -662,7 +661,7 @@ class ThemePreviewApp(App[None]):
                 color_mode=self.color_mode,
             )
         except _TASK_ERRORS as exc:
-            if worker.is_cancelled or not self.is_mounted or not self.is_running:
+            if worker.is_cancelled or not self._ui_active():
                 return
             try:
                 self.query_one("#preview_meta", Static).update(
@@ -673,7 +672,7 @@ class ThemePreviewApp(App[None]):
                 return
             return
 
-        if worker.is_cancelled or not self.is_mounted or not self.is_running:
+        if worker.is_cancelled or not self._ui_active():
             return
         current = self._get_highlighted_theme()
         if current is not None and current != theme_name:
@@ -705,7 +704,7 @@ class ThemePreviewApp(App[None]):
             return
 
     def _refresh_visible_item_badge(self, theme_name: str) -> None:
-        if not self.is_mounted or not self.is_running:
+        if not self._ui_active():
             return
         try:
             list_view = self.query_one("#theme_list", ThemeListView)
@@ -720,12 +719,24 @@ class ThemePreviewApp(App[None]):
                 break
 
     def _search_has_focus(self) -> bool:
-        return self.query_one("#search_input", Input).has_focus
+        if not self._ui_active():
+            return False
+        try:
+            return self.query_one("#search_input", Input).has_focus
+        except NoMatches:
+            return False
 
     def _active_theme_list(self) -> ThemeListView | None:
-        if not self.filtered_themes or self._search_has_focus():
+        if (
+            not self._ui_active()
+            or not self.filtered_themes
+            or self._search_has_focus()
+        ):
             return None
-        return self.query_one("#theme_list", ThemeListView)
+        try:
+            return self.query_one("#theme_list", ThemeListView)
+        except NoMatches:
+            return None
 
     def action_cursor_down(self) -> None:
         if (lv := self._active_theme_list()) is not None:
@@ -759,15 +770,30 @@ class ThemePreviewApp(App[None]):
         self._move_page(1)
 
     def action_focus_search(self) -> None:
-        self.query_one("#search_input", Input).focus()
+        if not self._ui_active():
+            return
+        try:
+            self.query_one("#search_input", Input).focus()
+        except NoMatches:
+            return
 
     async def action_clear_or_focus_list(self) -> None:
-        search = self.query_one("#search_input", Input)
+        if not self._ui_active():
+            return
+        try:
+            search = self.query_one("#search_input", Input)
+        except NoMatches:
+            return
         if search.value or self.search_query:
             self.search_query = ""
             search.value = ""
             await self._rebuild_list(preserve_selection=True)
-        self.query_one("#theme_list", ThemeListView).focus()
+        if not self._ui_active():
+            return
+        try:
+            self.query_one("#theme_list", ThemeListView).focus()
+        except NoMatches:
+            return
 
     async def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "search_input" and event.value != self.search_query:
@@ -775,8 +801,11 @@ class ThemePreviewApp(App[None]):
             await self._rebuild_list(preserve_selection=True)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id == "search_input":
-            self.query_one("#theme_list", ThemeListView).focus()
+        if event.input.id == "search_input" and self._ui_active():
+            try:
+                self.query_one("#theme_list", ThemeListView).focus()
+            except NoMatches:
+                return
 
     async def action_cycle_filter(self) -> None:
         self.filter_index = (self.filter_index + 1) % len(self.FILTER_MODES)
@@ -804,9 +833,12 @@ class ThemePreviewApp(App[None]):
         )
 
     def action_random_theme(self) -> None:
-        if not self.filtered_themes:
+        if not self._ui_active() or not self.filtered_themes:
             return
-        lv = self.query_one("#theme_list", ThemeListView)
+        try:
+            lv = self.query_one("#theme_list", ThemeListView)
+        except NoMatches:
+            return
         if len(self.filtered_themes) == 1:
             lv.index = 0
             return
@@ -816,17 +848,25 @@ class ThemePreviewApp(App[None]):
         )
 
     async def action_jump_current(self) -> None:
+        if not self._ui_active():
+            return
         if not self.active_theme:
             self.notify("No active ZSH_THEME found in .zshrc.", title="Info", timeout=3)
             return
-        list_view = self.query_one("#theme_list", ThemeListView)
+        try:
+            list_view = self.query_one("#theme_list", ThemeListView)
+        except NoMatches:
+            return
         if self.active_theme in self.filtered_themes:
             list_view.index = self.filtered_themes.index(self.active_theme)
             return
         if self.active_theme in self.themes:
             self.filter_index = 0
             self.search_query = ""
-            self.query_one("#search_input", Input).value = ""
+            try:
+                self.query_one("#search_input", Input).value = ""
+            except NoMatches:
+                return
             await self._rebuild_list(preferred_theme=self.active_theme)
             return
         self.notify(
