@@ -18,6 +18,7 @@ from .conftest import (
     LocalGitHubServer,
     current_child_pids,
     navigate_to_theme,
+    run_tui_probe,
     wait_for_condition,
     wait_for_preview_settled,
     wait_for_tui_ready,
@@ -284,6 +285,7 @@ def test_t2_sandbox_spaces_in_all_paths(
         },
     )
     assert proc.returncode == 0
+    assert "omz-host" in proc.stdout
 
 
 def test_t2_sandbox_injection_in_theme_name(
@@ -383,7 +385,8 @@ async def test_t2_preview_exit_code_1_explicit(
     async with app.run_test(size=(100, 30)) as pilot:
         await wait_for_tui_ready(app, pilot)
         assert await navigate_to_theme(app, pilot, "status_probe")
-        await wait_for_preview_settled(app, pilot, expected_substr="OK_ZERO")
+        out0 = await wait_for_preview_settled(app, pilot, expected_substr="OK_ZERO")
+        assert "OK_ZERO" in out0
         await pilot.press("s")
         out = await wait_for_preview_settled(app, pilot, expected_substr="ERR_ONE")
         assert "ERR_ONE" in out
@@ -470,12 +473,9 @@ async def test_t2_nf_supplementary_pua_planes(
         assert matching and "[NF]" in matching[0]
 
 
-@pytest.mark.asyncio
-async def test_t2_nf_missing_fc_list_binary(
+def test_t2_nf_missing_fc_list_binary(
     isolated_env: IsolatedEnv,
-    monkeypatch: pytest.MonkeyPatch,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
-    load_app_class: Callable[[], type[Any]],
 ) -> None:
     # Build a PATH containing zsh/git/python but excluding fc-list.
     isolated_env.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -495,14 +495,17 @@ async def test_t2_nf_missing_fc_list_binary(
     assert check_proc.returncode == 0
     assert "Traceback" not in check_proc.stderr
 
-    monkeypatch.setenv("PATH", str(isolated_env.bin_dir))
-    app_cls = load_app_class()
-    app = app_cls(fetch_remote=False)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await wait_for_tui_ready(app, pilot)
-        assert await navigate_to_theme(app, pilot, "nf_pua_probe")
-        await wait_for_preview_settled(app, pilot, expected_substr="NF >")
-        assert app.query_one("#nf_banner").has_class("visible")
+    tui_proc, data = run_tui_probe(
+        isolated_env,
+        env_overrides={"PATH": str(isolated_env.bin_dir)},
+        nf_theme="nf_pua_probe",
+        nf_expected="NF >",
+    )
+    assert tui_proc.returncode == 0, tui_proc.stderr
+    assert data["nav_nf"] is True
+    assert "NF >" in data["nf_preview"]
+    assert data["banner_visible"] is True
+    assert "Note:" in data["banner_text"]
 
 
 @pytest.mark.asyncio
@@ -584,20 +587,24 @@ async def test_t2_tui_search_zero_matches_and_recovery(
         await pilot.press("/")
         for ch in "no_such_theme_xyz":
             await pilot.press(ch)
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: f"0/{total}" in widget_plain_text(app.query_one("#theme_count")),
         )
+        assert f"0/{total}" in widget_plain_text(app.query_one("#theme_count"))
+        assert "No matching themes" in widget_plain_text(app.query_one("#preview_meta"))
         await pilot.press("enter")
         await pilot.pause(0.05)
         assert len(app.screen_stack) == 1
 
         await pilot.press("escape")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: f"{total}/{total}"
             in widget_plain_text(app.query_one("#theme_count")),
         )
+        assert f"{total}/{total}" in widget_plain_text(app.query_one("#theme_count"))
+        assert app.query_one("#theme_list").has_focus
 
 
 @pytest.mark.asyncio
@@ -629,13 +636,36 @@ async def test_t2_tui_narrow_40x12_layout(
     app = app_cls(fetch_remote=False)
     async with app.run_test(size=(40, 12)) as pilot:
         await wait_for_tui_ready(app, pilot)
+        preview_size = app.query_one("#preview_output").size
+        assert preview_size.width > 0 and preview_size.height > 0
+        assert app.query_one("#sidebar").size.width > 0
+        total = len(app.query_one("#theme_list").children)
+        assert total >= 15
+
         await pilot.press("j", "/")
         await pilot.press("a", "s", "c", "i", "i")
+        assert await wait_for_condition(
+            pilot,
+            lambda: "1/" in widget_plain_text(app.query_one("#theme_count")),
+        )
+        assert "1/" in widget_plain_text(app.query_one("#theme_count"))
+
         await pilot.press("escape")
+        assert await wait_for_condition(
+            pilot,
+            lambda: f"{total}/{total}"
+            in widget_plain_text(app.query_one("#theme_count")),
+        )
+        assert app.query_one("#theme_list").has_focus
+
         await pilot.press("?")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert "omz-preview Help" in widget_plain_text(
+            app.screen.query_one("#help_title")
+        )
         await pilot.press("escape")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
+        assert len(app.screen_stack) == 1
 
 
 @pytest.mark.asyncio
@@ -664,13 +694,17 @@ async def test_t2_tui_single_apply_no_duplicate_backup(
         await wait_for_tui_ready(app, pilot)
         assert await navigate_to_theme(app, pilot, "status_probe")
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("y")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: len(app.screen_stack) == 1
             and 'ZSH_THEME="status_probe"'
             in isolated_env.zshrc.read_text(encoding="utf-8"),
+        )
+        assert len(app.screen_stack) == 1
+        assert 'ZSH_THEME="status_probe"' in isolated_env.zshrc.read_text(
+            encoding="utf-8"
         )
         assert len(list(isolated_env.zdotdir.glob(".zshrc.backup_*"))) == 1
 

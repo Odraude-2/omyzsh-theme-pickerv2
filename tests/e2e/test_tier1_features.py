@@ -19,6 +19,7 @@ from .conftest import (
     IsolatedEnv,
     LocalGitHubServer,
     navigate_to_theme,
+    run_tui_probe,
     wait_for_condition,
     wait_for_preview_settled,
     wait_for_tui_ready,
@@ -341,7 +342,7 @@ def test_t1_sandbox_readonly_omz_mount(
     isolated_env: IsolatedEnv,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    all_paths = list(isolated_env.omz.rglob("*")) + [isolated_env.omz]
+    all_paths = [*isolated_env.omz.rglob("*"), isolated_env.omz]
     for path in all_paths:
         mode = 0o555 if path.is_dir() else 0o444
         os.chmod(path, mode)
@@ -526,7 +527,8 @@ async def test_t1_nf_detects_pua_and_powerline(
         matching = [lbl for lbl in labels if "nf_pua_probe" in lbl]
         assert matching and "[NF]" in matching[0]
         assert await navigate_to_theme(app, pilot, "nf_pua_probe")
-        await wait_for_preview_settled(app, pilot, expected_substr="NF >")
+        rendered = await wait_for_preview_settled(app, pilot, expected_substr="NF >")
+        assert "NF >" in rendered
         banner = app.query_one("#nf_banner")
         assert banner.has_class("visible")
 
@@ -541,7 +543,9 @@ async def test_t1_nf_ascii_theme_not_flagged(
     async with app.run_test(size=(100, 30)) as pilot:
         await wait_for_tui_ready(app, pilot)
         assert await navigate_to_theme(app, pilot, "ascii_basic")
-        await wait_for_preview_settled(app, pilot)
+        rendered = await wait_for_preview_settled(app, pilot)
+        assert rendered.strip()
+        assert "Theme: ascii_basic" in widget_plain_text(app.query_one("#preview_meta"))
         labels = _extract_item_labels(app)
         matching = [lbl for lbl in labels if "ascii_basic" in lbl]
         assert matching and "[NF]" not in matching[0]
@@ -549,31 +553,28 @@ async def test_t1_nf_ascii_theme_not_flagged(
         assert not banner.has_class("visible")
 
 
-@pytest.mark.asyncio
-async def test_t1_nf_missing_fc_list_warning(
+def test_t1_nf_missing_fc_list_warning(
     isolated_env: IsolatedEnv,
-    monkeypatch: pytest.MonkeyPatch,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
-    load_app_class: Callable[[], type[Any]],
 ) -> None:
     isolated_env.install_fc_list_stub("DejaVu Sans:style=Regular\n")
-    monkeypatch.setenv(
-        "PATH", f"{isolated_env.bin_dir}{os.pathsep}{isolated_env.base_path}"
-    )
+    path_override = f"{isolated_env.bin_dir}{os.pathsep}{isolated_env.base_path}"
 
-    proc = run_cli(["--check"])
+    proc = run_cli(["--check"], env_overrides={"PATH": path_override})
     assert proc.returncode == 0
     assert "not detected" in proc.stdout.lower()
 
-    app_cls = load_app_class()
-    app = app_cls(fetch_remote=False)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await wait_for_tui_ready(app, pilot)
-        assert await navigate_to_theme(app, pilot, "nf_pua_probe")
-        await wait_for_preview_settled(app, pilot, expected_substr="NF >")
-        banner = app.query_one("#nf_banner")
-        assert banner.has_class("visible")
-        assert "Warning:" in widget_plain_text(banner)
+    tui_proc, data = run_tui_probe(
+        isolated_env,
+        env_overrides={"PATH": path_override},
+        nf_theme="nf_pua_probe",
+        nf_expected="NF >",
+    )
+    assert tui_proc.returncode == 0, tui_proc.stderr
+    assert data["nav_nf"] is True
+    assert "NF >" in data["nf_preview"]
+    assert data["banner_visible"] is True
+    assert "Warning:" in data["banner_text"]
 
 
 def test_t1_nf_installed_fc_list_check(
@@ -652,7 +653,7 @@ async def test_t1_tui_search_slash_and_esc(
         await pilot.press("/")
         for ch in "rprompt":
             await pilot.press(ch)
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: "1/" in widget_plain_text(app.query_one("#theme_count")),
         )
@@ -661,10 +662,13 @@ async def test_t1_tui_search_slash_and_esc(
         assert "rprompt_probe" in labels[0]
 
         await pilot.press("escape")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: f"{total_before}/{total_before}"
             in widget_plain_text(app.query_one("#theme_count")),
+        )
+        assert f"{total_before}/{total_before}" in widget_plain_text(
+            app.query_one("#theme_count")
         )
         assert app.query_one("#theme_list").has_focus
 
@@ -800,13 +804,15 @@ async def test_t1_tui_help_modal_question_mark(
     async with app.run_test(size=(100, 30)) as pilot:
         await wait_for_tui_ready(app, pilot)
         await pilot.press("?")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         help_body = widget_plain_text(app.screen.query_one("#help_body"))
         for token in ("j", "k", "/", "Enter", "q", "u", "s", "d", "f", "t", "r", "c"):
             assert token in help_body
 
         await pilot.press("escape")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
+        assert len(app.screen_stack) == 1
+        assert app.query_one("#theme_list").has_focus
 
 
 @pytest.mark.asyncio
@@ -823,33 +829,40 @@ async def test_t1_tui_confirm_modal_apply_and_undo(
 
         # Double-Enter must cancel safely because #cancel is focused by default.
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         assert app.screen.query_one("#cancel").has_focus
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
+        assert len(app.screen_stack) == 1
         assert isolated_env.zshrc.read_bytes() == original
 
         # Confirm with 'y' applies theme and creates exactly 1 backup.
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("y")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: len(app.screen_stack) == 1
             and 'ZSH_THEME="rprompt_probe"'
             in isolated_env.zshrc.read_text(encoding="utf-8"),
         )
+        assert len(app.screen_stack) == 1
+        assert 'ZSH_THEME="rprompt_probe"' in isolated_env.zshrc.read_text(
+            encoding="utf-8"
+        )
         assert len(list(isolated_env.zdotdir.glob(".zshrc.backup_*"))) == 1
 
         # 'u' opens restore modal; confirm with 'y' restores original .zshrc.
         await pilot.press("u")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("y")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: len(app.screen_stack) == 1
             and isolated_env.zshrc.read_bytes() == original,
         )
+        assert len(app.screen_stack) == 1
+        assert isolated_env.zshrc.read_bytes() == original
 
 
 # ---------------------------------------------------------------------------

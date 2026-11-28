@@ -47,23 +47,26 @@ async def test_t3_search_filter_preview_apply_pipeline(
         await pilot.press("/")
         for ch in "acme":
             await pilot.press(ch)
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: "1/" in widget_plain_text(app.query_one("#theme_count")),
         )
+        assert "1/" in widget_plain_text(app.query_one("#theme_count"))
         await pilot.press("enter")
         out = await wait_for_preview_settled(app, pilot, expected_substr="ACME_NESTED")
         assert "ACME_NESTED" in out
 
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("y")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: len(app.screen_stack) == 1
             and 'ZSH_THEME="acme/acme"'
             in isolated_env.zshrc.read_text(encoding="utf-8"),
         )
+        assert len(app.screen_stack) == 1
+        assert 'ZSH_THEME="acme/acme"' in isolated_env.zshrc.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -148,10 +151,11 @@ async def test_t3_tui_key_sequence_s_d_f_slash_c_u(
         await pilot.press("/")
         for ch in "rprompt":
             await pilot.press(ch)
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: "1/" in widget_plain_text(app.query_one("#theme_count")),
         )
+        assert "1/" in widget_plain_text(app.query_one("#theme_count"))
         await pilot.press("escape")
         await pilot.press("c")
         await pilot.pause(0.05)
@@ -164,22 +168,28 @@ async def test_t3_tui_key_sequence_s_d_f_slash_c_u(
         # Apply rprompt_probe then undo via 'u'.
         assert await navigate_to_theme(app, pilot, "rprompt_probe")
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("y")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: len(app.screen_stack) == 1
             and 'ZSH_THEME="rprompt_probe"'
             in isolated_env.zshrc.read_text(encoding="utf-8"),
         )
+        assert len(app.screen_stack) == 1
+        assert 'ZSH_THEME="rprompt_probe"' in isolated_env.zshrc.read_text(
+            encoding="utf-8"
+        )
         await pilot.press("u")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("y")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: len(app.screen_stack) == 1
             and isolated_env.zshrc.read_bytes() == original,
         )
+        assert len(app.screen_stack) == 1
+        assert isolated_env.zshrc.read_bytes() == original
 
 
 @pytest.mark.asyncio
@@ -199,7 +209,11 @@ async def test_t3_rapid_navigation_no_pty_fd_or_proc_leaks(
         for _ in range(5):
             await pilot.press("k")
         await pilot.press("G", "g", "pagedown", "pageup")
-        await wait_for_preview_settled(app, pilot)
+        settled = await wait_for_preview_settled(app, pilot)
+        assert settled.strip()
+        assert "Rendering preview" not in widget_plain_text(
+            app.query_one("#preview_meta")
+        )
         await pilot.press("q")
 
     fd_after = current_fd_count()

@@ -18,6 +18,7 @@ from .conftest import (
     IsolatedEnv,
     navigate_to_theme,
     run_pty_session,
+    run_tui_probe,
     wait_for_condition,
     wait_for_preview_settled,
     wait_for_tui_ready,
@@ -83,54 +84,64 @@ async def test_t4_workflow_interactive_tui_browse_search_apply_undo(
 
         # Open and close Help modal.
         await pilot.press("?")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("escape")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
 
         # Search and clear with Esc.
         await pilot.press("/")
         for ch in "status":
             await pilot.press(ch)
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: "1/" in widget_plain_text(app.query_one("#theme_count")),
         )
+        assert "1/" in widget_plain_text(app.query_one("#theme_count"))
         await pilot.press("escape")
 
         # Navigate to status_probe, toggle exit code & git, favorite it.
         assert await navigate_to_theme(app, pilot, "status_probe")
-        await wait_for_preview_settled(app, pilot, expected_substr="OK_ZERO")
+        out0 = await wait_for_preview_settled(app, pilot, expected_substr="OK_ZERO")
+        assert "OK_ZERO" in out0
         await pilot.press("s")
-        await wait_for_preview_settled(app, pilot, expected_substr="ERR_ONE")
+        out1 = await wait_for_preview_settled(app, pilot, expected_substr="ERR_ONE")
+        assert "ERR_ONE" in out1
+        assert "OK_ZERO" not in out1
         await pilot.press("d", "f")
 
         # Open confirm modal, verify double-Enter cancels safely.
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) == 1)
         assert isolated_env.zshrc.read_bytes() == original_bytes
 
         # Re-open confirm modal, confirm with 'y', verify .zshrc updated.
         await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("y")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: len(app.screen_stack) == 1
             and 'ZSH_THEME="status_probe"'
             in isolated_env.zshrc.read_text(encoding="utf-8"),
         )
+        assert len(app.screen_stack) == 1
+        assert 'ZSH_THEME="status_probe"' in isolated_env.zshrc.read_text(
+            encoding="utf-8"
+        )
 
         # Undo via 'u' + 'y', verify restored, then quit.
         await pilot.press("u")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
+        assert await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
         await pilot.press("y")
-        await wait_for_condition(
+        assert await wait_for_condition(
             pilot,
             lambda: len(app.screen_stack) == 1
             and isolated_env.zshrc.read_bytes() == original_bytes,
         )
+        assert len(app.screen_stack) == 1
+        assert isolated_env.zshrc.read_bytes() == original_bytes
         await pilot.press("q")
 
     assert isolated_env.remaining_sandbox_dirs() == []
@@ -247,49 +258,39 @@ def test_t4_workflow_tmux_real_session_browse_and_quit(
         )
 
 
-@pytest.mark.asyncio
-async def test_t4_workflow_nerd_font_audit_and_ascii_selection(
+def test_t4_workflow_nerd_font_audit_and_ascii_selection(
     isolated_env: IsolatedEnv,
-    monkeypatch: pytest.MonkeyPatch,
     run_cli: Callable[..., subprocess.CompletedProcess[str]],
-    load_app_class: Callable[[], type[Any]],
 ) -> None:
     isolated_env.install_fc_list_stub("Liberation Mono:style=Regular\n")
-    monkeypatch.setenv(
-        "PATH", f"{isolated_env.bin_dir}{os.pathsep}{isolated_env.base_path}"
-    )
+    path_override = f"{isolated_env.bin_dir}{os.pathsep}{isolated_env.base_path}"
 
-    check_proc = run_cli(["--check"])
+    check_proc = run_cli(["--check"], env_overrides={"PATH": path_override})
     assert check_proc.returncode == 0
     assert "not detected" in check_proc.stdout.lower()
 
-    app_cls = load_app_class()
-    app = app_cls(fetch_remote=False)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await wait_for_tui_ready(app, pilot)
-        assert await navigate_to_theme(app, pilot, "nf_pua_probe")
-        await wait_for_preview_settled(app, pilot, expected_substr="NF >")
-        assert app.query_one("#nf_banner").has_class("visible")
-
-        for _ in range(4):
-            if "No-NF" in widget_plain_text(app.query_one("#theme_count")):
-                break
-            await pilot.press("t")
-            await pilot.pause(0.05)
-
-        assert await navigate_to_theme(app, pilot, "unicode_clean")
-        await wait_for_preview_settled(app, pilot, expected_substr="➜")
-        assert not app.query_one("#nf_banner").has_class("visible")
-
-        await pilot.press("enter")
-        await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)
-        await pilot.press("y")
-        await wait_for_condition(
-            pilot,
-            lambda: len(app.screen_stack) == 1
-            and 'ZSH_THEME="unicode_clean"'
-            in isolated_env.zshrc.read_text(encoding="utf-8"),
-        )
+    tui_proc, data = run_tui_probe(
+        isolated_env,
+        env_overrides={"PATH": path_override},
+        nf_theme="nf_pua_probe",
+        nf_expected="NF >",
+        clean_theme="unicode_clean",
+        clean_expected="➜",
+        apply_clean=True,
+    )
+    assert tui_proc.returncode == 0, tui_proc.stderr
+    assert data["nav_nf"] is True
+    assert "NF >" in data["nf_preview"]
+    assert data["nf_banner_visible"] is True
+    assert "Warning:" in data["nf_banner_text"]
+    assert "No-NF" in data["theme_count"]
+    assert data["nav_clean"] is True
+    assert "➜" in data["clean_preview"]
+    assert data["clean_banner_visible"] is False
+    assert data["modal_opened"] is True
+    assert data["applied"] is True
+    assert data["screen_stack_len"] == 1
+    assert 'ZSH_THEME="unicode_clean"' in isolated_env.zshrc.read_text(encoding="utf-8")
 
 
 def test_t4_workflow_custom_zdotdir_symlink_and_nested_theme_end_to_end(

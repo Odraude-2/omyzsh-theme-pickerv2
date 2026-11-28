@@ -29,7 +29,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 # Capture host paths at module load before any fixture mutates os.environ["HOME"].
-_REAL_HOME = Path.home()
+REAL_HOME = Path.home()
 _SHARED_TMP_OMZ_PREVIEW = Path("/tmp/omz-preview")
 
 _SYNTHETIC_OMZ_SH = r"""# Minimal deterministic Oh My Zsh harness for E2E testing
@@ -216,14 +216,14 @@ def _unused_local_port() -> int:
 @pytest.fixture(autouse=True)
 def host_safety_canary() -> Iterator[None]:
     """Fail immediately if any test mutates real ~/.zshrc, ~/.oh-my-zsh, or /tmp/omz-preview."""
-    zshrc_before = _snapshot_path_state(_REAL_HOME / ".zshrc")
-    omz_before = _snapshot_tree_state(_REAL_HOME / ".oh-my-zsh")
+    zshrc_before = _snapshot_path_state(REAL_HOME / ".zshrc")
+    omz_before = _snapshot_tree_state(REAL_HOME / ".oh-my-zsh")
     shared_tmp_before = _snapshot_tree_state(_SHARED_TMP_OMZ_PREVIEW)
 
     yield
 
-    zshrc_after = _snapshot_path_state(_REAL_HOME / ".zshrc")
-    omz_after = _snapshot_tree_state(_REAL_HOME / ".oh-my-zsh")
+    zshrc_after = _snapshot_path_state(REAL_HOME / ".zshrc")
+    omz_after = _snapshot_tree_state(REAL_HOME / ".oh-my-zsh")
     shared_tmp_after = _snapshot_tree_state(_SHARED_TMP_OMZ_PREVIEW)
 
     assert (
@@ -724,16 +724,21 @@ async def wait_for_tui_ready(
 ) -> None:
     """Wait until theme_list is mounted and initial preview has settled."""
     deadline = time.monotonic() + timeout
+    meta_text = ""
     while time.monotonic() < deadline:
         await pilot.pause(0.05)
         try:
             list_view = app.query_one("#theme_list")
             meta_text = widget_plain_text(app.query_one("#preview_meta"))
-            if len(list_view.children) > 0 and "Rendering preview" not in meta_text:
+            if (
+                len(list_view.children) > 0
+                and bool(meta_text.strip())
+                and "Rendering preview" not in meta_text
+            ):
                 return
         except LookupError:
             pass
-    await pilot.pause(0.1)
+    raise TimeoutError(f"TUI not ready within {timeout}s (meta={meta_text!r})")
 
 
 async def wait_for_preview_settled(
@@ -803,6 +808,98 @@ async def wait_for_condition(
             return True
         await pilot.pause(0.05)
     return predicate()
+
+
+def run_tui_probe(
+    isolated_env: IsolatedEnv,
+    *,
+    env_overrides: dict[str, str | None] | None = None,
+    nf_theme: str = "nf_pua_probe",
+    nf_expected: str = "NF >",
+    clean_theme: str | None = None,
+    clean_expected: str | None = None,
+    apply_clean: bool = False,
+    timeout: float = 20.0,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    """Run ThemePreviewApp.run_test() inside a fresh subprocess to isolate process-level caches."""
+    script = (
+        "import asyncio, json\n"
+        "from pathlib import Path\n"
+        "from src.main import ThemePreviewApp\n"
+        "from tests.e2e.conftest import (\n"
+        "    navigate_to_theme,\n"
+        "    wait_for_condition,\n"
+        "    wait_for_preview_settled,\n"
+        "    wait_for_tui_ready,\n"
+        "    widget_plain_text,\n"
+        ")\n"
+        f"NF_THEME = {nf_theme!r}\n"
+        f"NF_EXPECTED = {nf_expected!r}\n"
+        f"CLEAN_THEME = {clean_theme!r}\n"
+        f"CLEAN_EXPECTED = {clean_expected!r}\n"
+        f"APPLY_CLEAN = {apply_clean!r}\n"
+        f"ZSHRC_PATH = {str(isolated_env.zshrc)!r}\n"
+        "\n"
+        "async def _run():\n"
+        "    app = ThemePreviewApp(fetch_remote=False)\n"
+        "    async with app.run_test(size=(100, 30)) as pilot:\n"
+        "        await wait_for_tui_ready(app, pilot)\n"
+        "        await app.workers.wait_for_complete()\n"
+        "        await pilot.pause(0.05)\n"
+        "        nav_nf = await navigate_to_theme(app, pilot, NF_THEME)\n"
+        "        nf_preview = await wait_for_preview_settled(app, pilot, expected_substr=NF_EXPECTED)\n"
+        "        banner = app.query_one('#nf_banner')\n"
+        "        result = {\n"
+        "            'nav_nf': nav_nf,\n"
+        "            'nf_preview': nf_preview,\n"
+        "            'banner_visible': banner.has_class('visible'),\n"
+        "            'banner_text': widget_plain_text(banner),\n"
+        "            'nf_banner_visible': banner.has_class('visible'),\n"
+        "            'nf_banner_text': widget_plain_text(banner),\n"
+        "        }\n"
+        "        if CLEAN_THEME is not None:\n"
+        "            for _ in range(4):\n"
+        "                if 'No-NF' in widget_plain_text(app.query_one('#theme_count')):\n"
+        "                    break\n"
+        "                await pilot.press('t')\n"
+        "                await pilot.pause(0.05)\n"
+        "            result['theme_count'] = widget_plain_text(app.query_one('#theme_count'))\n"
+        "            nav_clean = await navigate_to_theme(app, pilot, CLEAN_THEME)\n"
+        "            clean_preview = await wait_for_preview_settled(app, pilot, expected_substr=CLEAN_EXPECTED)\n"
+        "            clean_banner = app.query_one('#nf_banner')\n"
+        "            result['nav_clean'] = nav_clean\n"
+        "            result['clean_preview'] = clean_preview\n"
+        "            result['clean_banner_visible'] = clean_banner.has_class('visible')\n"
+        "            if APPLY_CLEAN:\n"
+        "                await pilot.press('enter')\n"
+        "                modal_opened = await wait_for_condition(pilot, lambda: len(app.screen_stack) > 1)\n"
+        "                await pilot.press('y')\n"
+        "                applied = await wait_for_condition(\n"
+        "                    pilot,\n"
+        "                    lambda: len(app.screen_stack) == 1 and f'ZSH_THEME=\"{CLEAN_THEME}\"' in Path(ZSHRC_PATH).read_text(encoding='utf-8'),\n"
+        "                )\n"
+        "                result['modal_opened'] = modal_opened\n"
+        "                result['applied'] = applied\n"
+        "                result['screen_stack_len'] = len(app.screen_stack)\n"
+        "        return result\n"
+        "\n"
+        "print(json.dumps(asyncio.run(_run())))\n"
+    )
+    env = isolated_env.env_dict(overrides=env_overrides)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=isolated_env.cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    data: dict[str, Any] = {}
+    if proc.returncode == 0 and proc.stdout.strip():
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    return proc, data
 
 
 def run_pty_session(

@@ -9,12 +9,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from .conftest import (
+    REAL_HOME,
     REPO_ROOT,
     IsolatedEnv,
     navigate_to_theme,
@@ -123,7 +123,7 @@ def test_me_omz_install_profiles(
 
     # readonly_real_omz: exercise real ~/.oh-my-zsh read-only if present on host,
     # otherwise chmod synthetic OMZ read-only (host_safety_canary guards real ~/.oh-my-zsh).
-    real_omz = Path("/home/eduardo/.oh-my-zsh")
+    real_omz = REAL_HOME / ".oh-my-zsh"
     if real_omz.is_dir() and (real_omz / "themes" / "robbyrussell.zsh-theme").is_file():
         list_proc = run_cli(["--list"], env_overrides={"ZSH": str(real_omz)})
         assert list_proc.returncode == 0
@@ -217,6 +217,8 @@ async def test_me_terminal_dimensions(
     app = app_cls(fetch_remote=False)
     async with app.run_test(size=(cols, rows)) as pilot:
         await wait_for_tui_ready(app, pilot)
+        preview_size = app.query_one("#preview_output").size
+        assert preview_size.width > 0 and preview_size.height > 0
         assert await navigate_to_theme(app, pilot, "rprompt_probe")
         out = await wait_for_preview_settled(app, pilot, expected_substr="LEFT_SIDE>")
         assert "LEFT_SIDE>" in out
