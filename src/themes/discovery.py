@@ -10,10 +10,12 @@ from pathlib import Path
 
 import requests
 
+from ..preview.fonts import text_uses_nerd_fonts
+
 logger = logging.getLogger(__name__)
 
 _THEME_SUFFIX = ".zsh-theme"
-_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$")
+_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*\Z")
 _GIT_META_RE = re.compile(
     r"git_prompt_info|git_prompt_status|_omz_git_|parse_git_dirty|"
     r"vcs_info|git_current_branch|git_repo_name|ZSH_THEME_GIT_PROMPT_|"
@@ -28,25 +30,10 @@ _MULTILINE_META_RE = re.compile(
     r")",
     re.MULTILINE,
 )
-_PUA_ESCAPE_RE = re.compile(
-    r"\\u[eEfF][0-9a-fA-F]{3}|\\U000[fF][0-9a-fA-F]{4}|\\U0010[0-9a-fA-F]{4}"
-)
 _PRECMD_META_RE = re.compile(
     r"\bprecmd\s*\(\)|function\s+precmd\b|"
     r"add-zsh-hook\s+(?:-d\s+)?precmd\b|precmd_functions\+?="
 )
-
-
-def _contains_pua_glyph(text: str) -> bool:
-    for ch in text:
-        code = ord(ch)
-        if (
-            0xE000 <= code <= 0xF8FF
-            or 0xF0000 <= code <= 0xFFFFD
-            or 0x100000 <= code <= 0x10FFFD
-        ):
-            return True
-    return bool(_PUA_ESCAPE_RE.search(text))
 
 
 class ThemeDiscovery:
@@ -214,11 +201,16 @@ class ThemeDiscovery:
                         themes.add(stem)
 
             sorted_themes = sorted(themes)
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            list_cache.write_text(
-                "\n".join(sorted_themes) + ("\n" if sorted_themes else ""),
-                encoding="utf-8",
-            )
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                list_cache.write_text(
+                    "\n".join(sorted_themes) + ("\n" if sorted_themes else ""),
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                logger.warning(
+                    "Failed to write remote theme cache %s: %s", list_cache, exc
+                )
             self._remote_themes = themes
             return sorted_themes
         except (requests.RequestException, TypeError, ValueError, OSError) as exc:
@@ -360,6 +352,6 @@ class ThemeDiscovery:
         metadata["uses_git"] = bool(_GIT_META_RE.search(text))
         metadata["uses_rprompt"] = bool(_RPROMPT_META_RE.search(text))
         metadata["is_multiline"] = bool(_MULTILINE_META_RE.search(text))
-        metadata["uses_nerd_font"] = _contains_pua_glyph(text)
+        metadata["uses_nerd_font"] = text_uses_nerd_fonts(text)
         metadata["has_precmd"] = bool(_PRECMD_META_RE.search(text))
         return metadata

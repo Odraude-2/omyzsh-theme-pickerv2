@@ -82,7 +82,7 @@ RPS1=""
 source "$1"
 _src_rc=$?
 if (( _src_rc != 0 )); then
-  exit "$_src_rc"
+  zsh -n "$1" >/dev/null 2>&1 || exit "$_src_rc"
 fi
 
 if (( ! $+functions[vcs_info] )); then
@@ -110,6 +110,10 @@ _set_rc "$_preview_exit"
 _p_out=$(print -P -- "${PROMPT:-$PS1}")
 _set_rc "$_preview_exit"
 _rp_out=$(print -P -- "${RPROMPT:-$RPS1}")
+
+if (( _src_rc != 0 )) && [[ -z "${_p_out}${_rp_out}" ]]; then
+  exit "$_src_rc"
+fi
 
 print -rn -- "<<<OMZ_PROMPT_START>>>${_p_out}<<<OMZ_RPROMPT_START>>>${_rp_out}<<<OMZ_PREVIEW_END>>>"
 """.strip()
@@ -143,12 +147,12 @@ def _is_valid_theme_name(theme_name: str) -> bool:
     return bool(_THEME_NAME_RE.match(theme_name))
 
 
-def _is_within_resolved(base: Path, target: Path) -> bool:
+def _is_within_base(base: Path, target: Path) -> bool:
+    base_abs = os.path.abspath(os.fspath(base))
+    target_abs = os.path.abspath(os.fspath(target))
     try:
-        base_resolved = base.resolve(strict=False)
-        target_resolved = target.resolve(strict=False)
-        return target_resolved.is_relative_to(base_resolved)
-    except OSError:
+        return os.path.commonpath([base_abs, target_abs]) == base_abs
+    except ValueError:
         return False
 
 
@@ -280,14 +284,10 @@ class PreviewEngine:
                             if attr == "omz_path":
                                 discovery_bases.append(base / "custom" / "themes")
                     if discovery_bases:
-                        if any(
-                            _is_within_resolved(base, path) for base in discovery_bases
-                        ):
+                        if any(_is_within_base(base, path) for base in discovery_bases):
                             return path
                         return None
-                    if not path.is_symlink() or _is_within_resolved(path.parent, path):
-                        return path
-                    return None
+                    return path
 
         candidate_dirs: list[Path] = []
         has_explicit_roots = False
@@ -330,11 +330,11 @@ class PreviewEngine:
 
         for base_dir in candidate_dirs:
             direct = base_dir / f"{theme_name}.zsh-theme"
-            if direct.is_file() and _is_within_resolved(base_dir, direct):
+            if direct.is_file() and _is_within_base(base_dir, direct):
                 return direct
             if "/" not in theme_name:
                 nested = base_dir / theme_name / f"{theme_name}.zsh-theme"
-                if nested.is_file() and _is_within_resolved(base_dir, nested):
+                if nested.is_file() and _is_within_base(base_dir, nested):
                     return nested
 
         return None

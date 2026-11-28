@@ -28,17 +28,9 @@ def contains_nerd_font_glyphs(text: str) -> bool:
     return any(_is_pua_codepoint(ord(ch)) for ch in text)
 
 
-def theme_uses_nerd_fonts(theme_path: Path | str | None) -> bool:
-    """Return True if a theme file contains PUA glyphs or Unicode escape literals."""
-    if theme_path is None:
-        return False
-
-    path = Path(theme_path)
-    try:
-        if not path.is_file():
-            return False
-        content = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
+def text_uses_nerd_fonts(content: str) -> bool:
+    """Return True if theme source text contains PUA glyphs or Unicode escape literals."""
+    if not content:
         return False
 
     if contains_nerd_font_glyphs(content):
@@ -59,6 +51,22 @@ def theme_uses_nerd_fonts(theme_path: Path | str | None) -> bool:
             return True
 
     return False
+
+
+def theme_uses_nerd_fonts(theme_path: Path | str | None) -> bool:
+    """Return True if a theme file contains PUA glyphs or Unicode escape literals."""
+    if theme_path is None:
+        return False
+
+    path = Path(theme_path)
+    try:
+        if not path.is_file():
+            return False
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+    return text_uses_nerd_fonts(content)
 
 
 @lru_cache(maxsize=1)

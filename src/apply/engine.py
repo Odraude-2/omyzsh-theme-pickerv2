@@ -16,7 +16,7 @@ from ..themes.discovery import ThemeDiscovery
 
 logger = logging.getLogger(__name__)
 
-_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$")
+_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*\Z")
 _ZSH_THEME_LINE_RE = re.compile(
     r'^([ \t]*(?:export[ \t]+)?ZSH_THEME=)(?:"([^"]*)"|\'([^\']*)\'|([^#\s"\']*))([ \t]*(?:#.*)?)$'
 )
@@ -86,7 +86,11 @@ class ApplyEngine:
         return omz_root / "custom"
 
     def _validate_theme(self, theme_name: str) -> Path:
-        if not isinstance(theme_name, str) or not theme_name:
+        if (
+            not isinstance(theme_name, str)
+            or not theme_name
+            or theme_name != theme_name.strip()
+        ):
             raise ValueError(f"Invalid theme name: {theme_name!r}")
         if "\x00" in theme_name or not _THEME_NAME_RE.match(theme_name):
             raise ValueError(f"Invalid theme name: {theme_name!r}")
@@ -126,11 +130,14 @@ class ApplyEngine:
 
     def get_current_theme(self) -> str | None:
         """Return the first active uncommented ZSH_THEME value in .zshrc, if any."""
-        target = self.resolve_zshrc_path()
-        if not target.is_file():
+        try:
+            target = self.resolve_zshrc_path()
+            if not target.is_file():
+                return None
+            content = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            logger.warning("Unable to read .zshrc for current theme: %s", exc)
             return None
-
-        content = target.read_text(encoding="utf-8", errors="replace")
         for line in content.splitlines():
             match = _ZSH_THEME_LINE_RE.match(line)
             if match:
@@ -214,7 +221,7 @@ class ApplyEngine:
         """Return a unified diff of the proposed .zshrc changes without writing."""
         self._validate_theme(theme_name)
         target = self._require_existing_zshrc()
-        original = target.read_text(encoding="utf-8")
+        original = target.read_text(encoding="utf-8", errors="replace")
         updated = self._build_updated_zshrc(original, theme_name)
 
         diff = "".join(
@@ -247,8 +254,11 @@ class ApplyEngine:
                 f"No changes needed: '{theme_name}' is already active " f"in {target}."
             )
 
-        original = target.read_text(encoding="utf-8")
+        original = target.read_text(encoding="utf-8", errors="replace")
         updated = self._build_updated_zshrc(original, theme_name)
+        if self.discovery.is_cached(theme_name):
+            self._install_custom_theme(theme_name, theme_path)
+
         backup_path = self._create_backup(target)
         logger.info("Backed up .zshrc to %s", backup_path)
 
@@ -258,20 +268,17 @@ class ApplyEngine:
         except Exception as exc:
             self._atomic_write(
                 target,
-                backup_path.read_text(encoding="utf-8"),
+                backup_path.read_text(encoding="utf-8", errors="replace"),
                 mode_source=backup_path,
             )
             raise ValueError(f"{exc} (rolled back to {backup_path})") from exc
-
-        if self.discovery.is_cached(theme_name):
-            self._install_custom_theme(theme_name, theme_path)
 
         return (
             f"Theme '{theme_name}' applied successfully to {target} "
             f"(backup: {backup_path})"
         )
 
-    def restore_latest_backup(self) -> str:
+    def restore_latest_backup(self, dry_run: bool = False) -> str:
         """Restore the newest valid .zshrc backup atomically."""
         target = self.resolve_zshrc_path()
         backups = [
@@ -293,7 +300,11 @@ class ApplyEngine:
 
         latest = max(backups, key=_backup_sort_key)
         self._validate_zsh_syntax(latest)
+        if dry_run:
+            return f"Dry-run: would restore {target} from {latest}"
         self._atomic_write(
-            target, latest.read_text(encoding="utf-8"), mode_source=latest
+            target,
+            latest.read_text(encoding="utf-8", errors="replace"),
+            mode_source=latest,
         )
         return f"Restored {target} from {latest}"

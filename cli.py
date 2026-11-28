@@ -146,9 +146,19 @@ def _run_check() -> int:
         custom_path = Path(env_custom) if env_custom else omz_path / "custom"
 
     try:
+        raw_zshrc_path = apply_engine._raw_zshrc_path()
+    except AttributeError:
+        zdotdir = os.environ.get("ZDOTDIR", "")
+        raw_zshrc_path = (
+            Path(zdotdir).expanduser() if zdotdir else Path.home()
+        ) / ".zshrc"
+
+    try:
         zshrc_path = apply_engine.resolve_zshrc_path()
     except AttributeError:
         zshrc_path = Path(apply_engine.zshrc_path)
+    except OSError:
+        zshrc_path = raw_zshrc_path
 
     nf_installed = detect_nerd_font_installed()
     nf_label = (
@@ -163,8 +173,8 @@ def _run_check() -> int:
         f"custom_dir: {custom_path} ({'present' if custom_path.exists() else 'missing'})"
     )
     print(f"zshrc: {zshrc_path} ({'present' if zshrc_path.exists() else 'missing'})")
-    if zshrc_path.is_symlink():
-        print(f"zshrc_target: {zshrc_path.resolve()}")
+    if raw_zshrc_path.is_symlink():
+        print(f"zshrc_target: {zshrc_path}")
     print(f"nerd_font: {nf_label}")
     print(f"xdg_state: {get_xdg_state_dir()}")
     print(f"xdg_cache: {get_xdg_cache_dir()}")
@@ -196,12 +206,8 @@ def _run_restore(dry_run: bool, no_apply: bool) -> int:
 
     discovery = create_discovery()
     apply_engine = ApplyEngine(discovery)
-    if dry_run:
-        zshrc = apply_engine.resolve_zshrc_path()
-        print(f"Dry-run: would restore latest backup for {zshrc}")
-        return 0
     try:
-        msg = apply_engine.restore_latest_backup()
+        msg = apply_engine.restore_latest_backup(dry_run=dry_run)
     except (
         OSError,
         RuntimeError,
@@ -212,7 +218,8 @@ def _run_restore(dry_run: bool, no_apply: bool) -> int:
         print(f"Error restoring backup: {exc}", file=sys.stderr)
         return 1
     print(msg)
-    print("Run 'omz reload' or 'exec zsh' to reload your shell.")
+    if not dry_run:
+        print("Run 'omz reload' or 'exec zsh' to reload your shell.")
     return 0
 
 
@@ -251,8 +258,8 @@ def _run_headless_theme(
     apply_engine = ApplyEngine(discovery)
     width = max(40, shutil.get_terminal_size((80, 24)).columns)
 
-    sandbox.setup()
     try:
+        sandbox.setup()
         result = preview_engine.generate_preview_details(
             theme_name,
             width=width,

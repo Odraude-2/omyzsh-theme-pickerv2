@@ -11,6 +11,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -21,6 +22,7 @@ from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.timer import Timer
+from textual.widget import MountError
 from textual.widgets import (
     Button,
     Footer,
@@ -65,7 +67,7 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$")
+_THEME_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*\Z")
 _TASK_ERRORS = (
     OSError,
     RuntimeError,
@@ -405,18 +407,27 @@ class ThemePreviewApp(App[None]):
     async def on_mount(self) -> None:
         """Load local themes immediately and start background workers."""
         self.sandbox.setup()
-        self.active_theme = self.apply_engine.get_current_theme()
+        try:
+            self.active_theme = self.apply_engine.get_current_theme()
+        except OSError as exc:
+            logger.warning("Could not read current theme from .zshrc: %s", exc)
+            self.active_theme = None
         self.themes = sorted(set(self.discovery.scan_local_themes()))
         await self._rebuild_list(preferred_theme=self.active_theme)
-        self.query_one("#theme_list", ThemeListView).focus()
+        if not self._ui_active():
+            return
+        try:
+            self.query_one("#theme_list", ThemeListView).focus()
+        except NoMatches:
+            return
 
-        self.run_worker(
-            self._detect_nerd_font_task(), exclusive=True, group="font_check"
-        )
-        if self.fetch_remote:
+        if not self._ui_active():
+            return
+        self.run_worker(self._detect_nerd_font_task, exclusive=True, group="font_check")
+        if self.fetch_remote and self._ui_active():
             self._remote_loading = True
             self._update_theme_count()
-            self.run_worker(self._fetch_remote_task(), exclusive=True, group="remote")
+            self.run_worker(self._fetch_remote_task, exclusive=True, group="remote")
 
     def on_unmount(self) -> None:
         """Cancel pending timers and clean up sandbox on exit."""
@@ -470,7 +481,9 @@ class ThemePreviewApp(App[None]):
         return result
 
     def _ui_active(self) -> bool:
-        return bool(self.is_running and self.screen_stack)
+        return bool(
+            self.is_running and not getattr(self, "_exit", False) and self.screen_stack
+        )
 
     def _update_theme_count(self) -> None:
         if not self._ui_active():
@@ -514,14 +527,23 @@ class ThemePreviewApp(App[None]):
             list_view = self.query_one("#theme_list", ThemeListView)
         except NoMatches:
             return
+        if not list_view.is_attached:
+            return
         await list_view.clear()
-        if seq != self._list_rebuild_seq or not self._ui_active():
+        if (
+            seq != self._list_rebuild_seq
+            or not self._ui_active()
+            or not list_view.is_attached
+        ):
             return
 
         if not self.filtered_themes:
-            await list_view.extend(
-                [ListItem(Label("No matching themes", markup=False), disabled=True)]
-            )
+            try:
+                await list_view.extend(
+                    [ListItem(Label("No matching themes", markup=False), disabled=True)]
+                )
+            except MountError:
+                return
             self._clear_preview_empty()
             return
 
@@ -529,8 +551,15 @@ class ThemePreviewApp(App[None]):
             ThemeItem(self._format_item_label(name), theme_name=name)
             for name in self.filtered_themes
         ]
-        await list_view.extend(items)
-        if seq != self._list_rebuild_seq or not self._ui_active():
+        try:
+            await list_view.extend(items)
+        except MountError:
+            return
+        if (
+            seq != self._list_rebuild_seq
+            or not self._ui_active()
+            or not list_view.is_attached
+        ):
             return
 
         list_view.index = (
@@ -540,6 +569,9 @@ class ThemePreviewApp(App[None]):
         )
 
     def _clear_preview_empty(self) -> None:
+        if self._preview_timer is not None:
+            self._preview_timer.stop()
+            self._preview_timer = None
         if not self._ui_active():
             return
         try:
@@ -585,6 +617,8 @@ class ThemePreviewApp(App[None]):
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
         """Schedule debounced preview when cursor moves."""
+        if not self._ui_active():
+            return
         if isinstance(event.item, ThemeItem):
             self._schedule_preview(event.item.theme_name)
 
@@ -600,6 +634,8 @@ class ThemePreviewApp(App[None]):
         if self._preview_timer is not None:
             self._preview_timer.stop()
             self._preview_timer = None
+        if not self._ui_active():
+            return
         if immediate:
             self._start_preview_worker(theme_name)
         else:
@@ -609,7 +645,7 @@ class ThemePreviewApp(App[None]):
 
     def _start_preview_worker(self, theme_name: str) -> None:
         self._preview_timer = None
-        if not self._ui_active():
+        if not self._ui_active() or self._get_highlighted_theme() != theme_name:
             return
         try:
             self.query_one("#preview_meta", Static).update(
@@ -618,7 +654,9 @@ class ThemePreviewApp(App[None]):
         except NoMatches:
             return
         self.run_worker(
-            self._generate_preview_task(theme_name), exclusive=True, group="preview"
+            partial(self._generate_preview_task, theme_name),
+            exclusive=True,
+            group="preview",
         )
 
     def _update_nf_banner(self, theme_name: str, uses_nf: bool) -> None:
@@ -675,7 +713,7 @@ class ThemePreviewApp(App[None]):
         if worker.is_cancelled or not self._ui_active():
             return
         current = self._get_highlighted_theme()
-        if current is not None and current != theme_name:
+        if current != theme_name:
             return
 
         if result.uses_nerd_font and theme_name not in self._runtime_nf_themes:
@@ -815,13 +853,16 @@ class ThemePreviewApp(App[None]):
         if not (current := self._get_highlighted_theme()):
             return
         added = current not in self.favorites
-        self.favorites.add(current) if added else self.favorites.remove(current)
+        updated = set(self.favorites)
+        updated.add(current) if added else updated.remove(current)
         try:
-            save_favorites(self.favorites_path, self.favorites)
+            save_favorites(self.favorites_path, updated)
         except OSError as exc:
             self.notify(
-                f"Could not save favorites: {exc}", title="Warning", severity="warning"
+                f"Could not save favorites: {exc}", title="Error", severity="error"
             )
+            return
+        self.favorites = updated
         if self._current_filter_mode() == "favorites":
             await self._rebuild_list(preserve_selection=True)
         else:
@@ -908,6 +949,8 @@ class ThemePreviewApp(App[None]):
         success_title: str,
         error_prefix: str,
     ) -> None:
+        if not self._ui_active():
+            return
         self._apply_in_progress = True
         self.notify(working_msg, title="Working", timeout=2)
 
@@ -941,7 +984,7 @@ class ThemePreviewApp(App[None]):
             finally:
                 self._apply_in_progress = False
 
-        self.run_worker(_worker(), exclusive=True, group="apply")
+        self.run_worker(_worker, exclusive=True, group="apply")
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         """Open confirmation modal before applying selected theme."""
