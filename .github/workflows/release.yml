@@ -3,34 +3,116 @@ name: Build and Release
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zsh git
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12' 
-          
+          python-version: "3.12"
+
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt
-          pip install pyinstaller
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
 
-      - name: Build Binary
+      - name: Check formatting and lint
         run: |
-          pyinstaller --name=omz-preview --onefile --collect-all rich cli.py --clean
+          black --check .
+          ruff check --no-cache .
+
+      - name: Run tests
+        run: pytest -v
+
+  build:
+    needs: verify
+    fail-fast: false
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset_name: omz-preview-linux-x86_64
+          - os: macos-latest
+            asset_name: omz-preview-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zsh git
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Build binary
+        run: |
+          pyinstaller \
+            --name=omz-preview \
+            --onefile \
+            --collect-all textual \
+            --collect-all rich \
+            --copy-metadata omyzsh-theme-pickerv2 \
+            cli.py \
+            --clean
+
+      - name: Smoke test binary
+        run: |
+          ./dist/omz-preview --help
+          ./dist/omz-preview --version
+          SMOKE_HOME="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_HOME"' EXIT
+          mkdir -p "$SMOKE_HOME/.oh-my-zsh/lib" "$SMOKE_HOME/.oh-my-zsh/themes"
+          printf 'PROMPT="%%~ > "\n' > "$SMOKE_HOME/.oh-my-zsh/themes/robbyrussell.zsh-theme"
+          printf 'export ZSH="$HOME/.oh-my-zsh"\nZSH_THEME="robbyrussell"\n' > "$SMOKE_HOME/.zshrc"
+          HOME="$SMOKE_HOME" ZDOTDIR="$SMOKE_HOME" ZSH="$SMOKE_HOME/.oh-my-zsh" ./dist/omz-preview --check
+          HOME="$SMOKE_HOME" ZDOTDIR="$SMOKE_HOME" ZSH="$SMOKE_HOME/.oh-my-zsh" ./dist/omz-preview --list
+
+      - name: Rename artifact
+        run: mv dist/omz-preview "dist/${{ matrix.asset_name }}"
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: dist/${{ matrix.asset_name }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: omz-preview-*
+          merge-multiple: true
+          path: dist
 
       - name: Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: dist/omz-preview
+          files: dist/*
           generate_release_notes: true
