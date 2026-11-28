@@ -1,0 +1,77 @@
+# Multi-Environment Verification Matrix (`omyzsh-theme-pickerv2`)
+
+## 1. Overview & Scope
+This document defines the reproducible multi-environment verification matrix and execution log for `omyzsh-theme-pickerv2` (Requirement **R2**). All local and CI checks execute inside isolated temporary directories (`HOME`, `ZDOTDIR`, `ZSH`, `ZSH_CUSTOM`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `TMPDIR`, and `cwd`) guarded by `host_safety_canary`, guaranteeing zero mutation of host `~/.zshrc`, `~/.oh-my-zsh`, or `/tmp/omz-preview`.
+
+## 2. Verified Host Baseline
+- **OS / Arch**: Linux `x86_64`
+- **Zsh**: `zsh 5.9.2 (x86_64-pc-linux-gnu)` (`/usr/bin/zsh`)
+- **Python**: `3.14.10` (`/home/eduardo/teamwork_projects/omyzsh_theme_pickerv2/venv/bin/python`)
+- **Terminal Multiplexer**: `tmux 3.8` (`/usr/bin/tmux`)
+- **Font Inventory Tool**: `fc-list` (`fontconfig 2.18.4`)
+- **Host Oh My Zsh Snapshot**: `~/.oh-my-zsh` (read-only verification target; never mutated)
+
+## 3. Environment Compatibility Matrix
+
+| ID | Category | Configuration / Profile | Automated Coverage | Execution Mode |
+|---|---|---|---|---|
+| ENV-01 | Clean Env | `env -i` minimal environment (`PATH`, `HOME`, `ZDOTDIR`, `ZSH`, `ZSH_CUSTOM`, `XDG_*`, `LANG=C.UTF-8`, `TERM=xterm-256color`) | `test_me_env_i_minimal_environment` | Local + CI |
+| ENV-02 | Shell Config | Default `HOME/.zshrc` (`ZDOTDIR` unset) | `test_me_zdotdir_profiles[home_default]` | Local + CI |
+| ENV-03 | Shell Config | Custom `ZDOTDIR/.zshrc` with `HOME/.zshrc` sentinel untouched | `test_me_zdotdir_profiles[custom_zdotdir]` | Local + CI |
+| ENV-04 | Shell Config | Symlinked `ZDOTDIR/.zshrc -> target.zshrc` | `test_me_zdotdir_profiles[symlinked_zdotdir]` | Local + CI |
+| ENV-05 | OMZ Install | Missing `$ZSH` directory (`ZSH=/nonexistent`) | `test_me_omz_install_profiles[missing_omz]` | Local + CI |
+| ENV-06 | OMZ Install | Minimal deterministic synthetic OMZ tree | `test_me_omz_install_profiles[minimal_synthetic_omz]` | Local + CI |
+| ENV-07 | OMZ Install | Read-only host `~/.oh-my-zsh` (or `chmod 0555` fallback) | `test_me_omz_install_profiles[readonly_real_omz]` | Local + CI |
+| ENV-08 | Terminal `TERM` | `dumb`, `vt100`, `linux`, `xterm` | `test_me_term_profiles[dumb..xterm]` | Local + CI |
+| ENV-09 | Terminal `TERM` | `xterm-256color`, `screen-256color`, `tmux-256color`, `alacritty` | `test_me_term_profiles[xterm-256color..alacritty]` | Local + CI |
+| ENV-10 | Color Capability | `COLORTERM=truecolor` vs `COLORTERM` unset (`--color-mode auto`) | `test_me_colorterm_truecolor_vs_unset` | Local + CI |
+| ENV-11 | Color Suppression | `NO_COLOR=1` (`--color-mode auto`) | `test_me_no_color_env` | Local + CI |
+| ENV-12 | Geometry | Terminal dimensions `40x12`, `80x24`, `120x36`, `160x40` | `test_me_terminal_dimensions` | Local + CI |
+| ENV-13 | PTY / Multiplexer | Raw `pty.openpty()` UTF-8 locale + `tmux` detached session | `test_me_pty_and_tmux_unicode_locale`, `test_t4_workflow_tmux_real_session_browse_and_quit` | Local (`tmux` optional in CI) |
+| ENV-14 | Font Detection | `fc-list` Nerd Font present vs non-NF vs missing `fc-list` binary | `test_t1_nf_missing_fc_list_warning`, `test_t1_nf_installed_fc_list_check`, `test_t2_nf_missing_fc_list_binary` | Local + CI |
+| ENV-15 | CI Matrix (Linux) | `ubuntu-latest` x Python `3.10`–`3.14` + `zsh` | `.github/workflows/ci.yml` | GitHub Actions |
+| ENV-16 | CI Matrix (macOS) | `macos-latest` x Python `3.10`–`3.14` + system `zsh` | `.github/workflows/ci.yml` | GitHub Actions |
+| ENV-17 | Container Zsh 5.8 | `ubuntu:22.04` container with Zsh `5.8` | `.github/workflows/ci.yml` | GitHub Actions |
+| ENV-18 | Container Zsh 5.9 | `ubuntu:24.04` container with Zsh `5.9` | `.github/workflows/ci.yml` | GitHub Actions |
+
+## 4. Reproducible Verification Commands
+
+Run the multi-environment suite cleanly using the shared virtualenv:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 /home/eduardo/teamwork_projects/omyzsh_theme_pickerv2/venv/bin/pytest \
+  -p no:cacheprovider tests/e2e/test_multi_env.py -v
+```
+
+Run an explicit `env -i` CLI smoke check against an isolated temporary root:
+
+```bash
+TMP_E2E="$(mktemp -d)"
+mkdir -p "$TMP_E2E/home" "$TMP_E2E/zdotdir" "$TMP_E2E/cache" "$TMP_E2E/state" "$TMP_E2E/tmp" "$TMP_E2E/cwd"
+env -i \
+  PATH="/usr/local/bin:/usr/bin:/bin" \
+  HOME="$TMP_E2E/home" \
+  ZDOTDIR="$TMP_E2E/zdotdir" \
+  ZSH="$HOME/.oh-my-zsh" \
+  XDG_CACHE_HOME="$TMP_E2E/cache" \
+  XDG_STATE_HOME="$TMP_E2E/state" \
+  TMPDIR="$TMP_E2E/tmp" \
+  LANG="C.UTF-8" \
+  TERM="xterm-256color" \
+  /home/eduardo/teamwork_projects/omyzsh_theme_pickerv2/venv/bin/python cli.py --check
+rm -rf "$TMP_E2E"
+```
+
+Run the full E2E suite (Tiers 1–4 + Multi-Env, 122 cases):
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 /home/eduardo/teamwork_projects/omyzsh_theme_pickerv2/venv/bin/pytest \
+  -p no:cacheprovider tests/e2e -v
+```
+
+## 5. Execution Log Template
+
+| Run UTC | Git Commit | Host OS / Zsh / Python | Environment ID | Command | Exit Code | Canary Check (`~/.zshrc` & `~/.oh-my-zsh` unmodified) | Summary / Notes |
+|---|---|---|---|---|---|---|---|
+| `TBD (post-merge)` | `TBD` | `Linux x86_64 / zsh 5.9.2 / Python 3.14.10` | `ENV-01..ENV-14` | `venv/bin/pytest tests/e2e/test_multi_env.py -v` | `TBD` | `TBD` | Populated during Final Milestone Phase 1 verification |
+| `TBD (CI)` | `TBD` | `ubuntu-latest, macos-latest, ubuntu:22.04, ubuntu:24.04` | `ENV-15..ENV-18` | `.github/workflows/ci.yml` | `TBD` | `N/A (ephemeral runner)` | Multi-platform CI verification |
