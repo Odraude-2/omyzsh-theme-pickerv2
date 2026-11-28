@@ -9,28 +9,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Ensure repository root is on sys.path so `src.*` imports cleanly from any CWD.
-_REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
-
-from rich.text import Text
-
-from src.apply.engine import ApplyEngine
-from src.main import (
-    ThemePreviewApp,
-    _is_valid_theme_name,
-    create_discovery,
-    detect_nerd_font_installed,
-    get_xdg_cache_dir,
-    get_xdg_state_dir,
-)
-from src.preview.engine import PreviewEngine
-from src.sandbox.manager import SandboxManager
-
 logger = logging.getLogger(__name__)
 
 _DEFAULT_VERSION = "2.0.0"
+
+
+def _ensure_repo_root() -> None:
+    """Ensure repository root is on sys.path so `src.*` imports cleanly from any CWD."""
+    repo_root = str(Path(__file__).resolve().parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
 
 
 def get_version() -> str:
@@ -43,7 +31,13 @@ def get_version() -> str:
 
 def configure_logging(log_file: str | Path | None = None) -> Path | None:
     """Configure file logging on demand without creating CWD files on import."""
-    target = Path(log_file) if log_file else get_xdg_state_dir() / "omz-preview.log"
+    if log_file:
+        target = Path(log_file)
+    else:
+        _ensure_repo_root()
+        from src.main import get_xdg_state_dir
+
+        target = get_xdg_state_dir() / "omz-preview.log"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         handler = logging.FileHandler(target, encoding="utf-8")
@@ -118,6 +112,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_check() -> int:
+    _ensure_repo_root()
+    from src.apply.engine import ApplyEngine
+    from src.main import (
+        create_discovery,
+        detect_nerd_font_installed,
+        get_xdg_cache_dir,
+        get_xdg_state_dir,
+    )
+
     discovery = create_discovery()
     apply_engine = ApplyEngine(discovery)
     zsh_bin = shutil.which("zsh")
@@ -169,6 +172,9 @@ def _run_check() -> int:
 
 
 def _run_list() -> int:
+    _ensure_repo_root()
+    from src.main import create_discovery
+
     discovery = create_discovery()
     themes = set(discovery.scan_local_themes())
     try:
@@ -184,6 +190,10 @@ def _run_restore(dry_run: bool, no_apply: bool) -> int:
     if no_apply:
         print("Error: --restore cannot be combined with --no-apply.", file=sys.stderr)
         return 1
+    _ensure_repo_root()
+    from src.apply.engine import ApplyEngine
+    from src.main import create_discovery
+
     discovery = create_discovery()
     apply_engine = ApplyEngine(discovery)
     if dry_run:
@@ -213,6 +223,14 @@ def _run_headless_theme(
     no_apply: bool,
     color_mode: str,
 ) -> int:
+    _ensure_repo_root()
+    from rich.text import Text
+
+    from src.apply.engine import ApplyEngine
+    from src.main import _is_valid_theme_name, create_discovery
+    from src.preview.engine import PreviewEngine
+    from src.sandbox.manager import SandboxManager
+
     if not _is_valid_theme_name(theme_name):
         print(f"Error: Invalid theme name '{theme_name}'.", file=sys.stderr)
         return 1
@@ -305,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    _ensure_repo_root()
+    from src.main import ThemePreviewApp
 
     app = ThemePreviewApp(
         dry_run=args.dry_run,

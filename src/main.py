@@ -18,6 +18,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import (
@@ -162,6 +163,22 @@ class ThemeListView(ListView):
         Binding("up", "cursor_up", "Up", show=False),
         Binding("down", "cursor_down", "Down", show=False),
     ]
+
+    def action_page_up(self) -> None:
+        if isinstance(self.app, ThemePreviewApp):
+            self.app.action_page_up()
+
+    def action_page_down(self) -> None:
+        if isinstance(self.app, ThemePreviewApp):
+            self.app.action_page_down()
+
+    def action_scroll_home(self) -> None:
+        if isinstance(self.app, ThemePreviewApp):
+            self.app.action_cursor_top()
+
+    def action_scroll_end(self) -> None:
+        if isinstance(self.app, ThemePreviewApp):
+            self.app.action_cursor_bottom()
 
 
 class ConfirmModal(ModalScreen[bool]):
@@ -453,18 +470,24 @@ class ThemePreviewApp(App[None]):
         return result
 
     def _update_theme_count(self) -> None:
-        if not self.is_mounted:
+        if not self.is_mounted or not self.is_running:
             return
         label = self.FILTER_LABELS[self._current_filter_mode()]
         suffix = " (loading remote...)" if self._remote_loading else ""
-        self.query_one("#theme_count", Label).update(
-            f"{len(self.filtered_themes)}/{len(self.themes)} [{label}]{suffix}"
-        )
+        try:
+            self.query_one("#theme_count", Label).update(
+                f"{len(self.filtered_themes)}/{len(self.themes)} [{label}]{suffix}"
+            )
+        except NoMatches:
+            return
 
     def _get_highlighted_theme(self) -> str | None:
-        if not self.is_mounted:
+        if not self.is_mounted or not self.is_running:
             return None
-        child = self.query_one("#theme_list", ThemeListView).highlighted_child
+        try:
+            child = self.query_one("#theme_list", ThemeListView).highlighted_child
+        except NoMatches:
+            return None
         return child.theme_name if isinstance(child, ThemeItem) else None
 
     async def _rebuild_list(
@@ -473,6 +496,8 @@ class ThemePreviewApp(App[None]):
         preserve_selection: bool = False,
         preferred_theme: str | None = None,
     ) -> None:
+        if not self.is_mounted or not self.is_running:
+            return
         self._list_rebuild_seq += 1
         seq = self._list_rebuild_seq
         target_theme = preferred_theme or (
@@ -482,9 +507,12 @@ class ThemePreviewApp(App[None]):
         self.filtered_themes = self._compute_filtered_themes()
         self._update_theme_count()
 
-        list_view = self.query_one("#theme_list", ThemeListView)
+        try:
+            list_view = self.query_one("#theme_list", ThemeListView)
+        except NoMatches:
+            return
         await list_view.clear()
-        if seq != self._list_rebuild_seq:
+        if seq != self._list_rebuild_seq or not self.is_mounted or not self.is_running:
             return
 
         if not self.filtered_themes:
@@ -499,7 +527,7 @@ class ThemePreviewApp(App[None]):
             for name in self.filtered_themes
         ]
         await list_view.extend(items)
-        if seq != self._list_rebuild_seq:
+        if seq != self._list_rebuild_seq or not self.is_mounted or not self.is_running:
             return
 
         list_view.index = (
@@ -509,17 +537,26 @@ class ThemePreviewApp(App[None]):
         )
 
     def _clear_preview_empty(self) -> None:
-        self.query_one("#preview_meta", Static).update("No matching themes")
-        self.query_one("#preview_output", Static).update(
-            Text("Adjust search or filter to preview a theme.", style="dim")
-        )
-        banner = self.query_one("#nf_banner", Static)
+        if not self.is_mounted or not self.is_running:
+            return
+        try:
+            self.query_one("#preview_meta", Static).update("No matching themes")
+            self.query_one("#preview_output", Static).update(
+                Text("Adjust search or filter to preview a theme.", style="dim")
+            )
+            banner = self.query_one("#nf_banner", Static)
+        except NoMatches:
+            return
         banner.remove_class("visible", "detected")
         banner.update("")
 
     async def _detect_nerd_font_task(self) -> None:
         detected = await asyncio.to_thread(detect_nerd_font_installed)
-        if get_current_worker().is_cancelled:
+        if (
+            get_current_worker().is_cancelled
+            or not self.is_mounted
+            or not self.is_running
+        ):
             return
         self._nerd_font_installed = detected
         current = self._get_highlighted_theme()
@@ -533,16 +570,19 @@ class ThemePreviewApp(App[None]):
         except (OSError, RuntimeError, ValueError) as exc:
             logger.warning("Background remote fetch failed: %s", exc)
             remote = []
-        if worker.is_cancelled:
+        if worker.is_cancelled or not self.is_mounted or not self.is_running:
             return
 
         self._remote_loading = False
         merged = sorted(set(self.themes) | set(remote))
-        if merged != self.themes:
-            self.themes = merged
-            await self._rebuild_list(preserve_selection=True)
-        else:
-            self._update_theme_count()
+        try:
+            if merged != self.themes:
+                self.themes = merged
+                await self._rebuild_list(preserve_selection=True)
+            else:
+                self._update_theme_count()
+        except NoMatches:
+            return
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
         """Schedule debounced preview when cursor moves."""
@@ -570,17 +610,25 @@ class ThemePreviewApp(App[None]):
 
     def _start_preview_worker(self, theme_name: str) -> None:
         self._preview_timer = None
-        if not self.is_mounted:
+        if not self.is_mounted or not self.is_running:
             return
-        self.query_one("#preview_meta", Static).update(
-            f"Rendering preview for {theme_name}..."
-        )
+        try:
+            self.query_one("#preview_meta", Static).update(
+                f"Rendering preview for {theme_name}..."
+            )
+        except NoMatches:
+            return
         self.run_worker(
             self._generate_preview_task(theme_name), exclusive=True, group="preview"
         )
 
     def _update_nf_banner(self, theme_name: str, uses_nf: bool) -> None:
-        banner = self.query_one("#nf_banner", Static)
+        if not self.is_mounted or not self.is_running:
+            return
+        try:
+            banner = self.query_one("#nf_banner", Static)
+        except NoMatches:
+            return
         if not uses_nf:
             banner.remove_class("visible", "detected")
             banner.update("")
@@ -597,7 +645,12 @@ class ThemePreviewApp(App[None]):
 
     async def _generate_preview_task(self, theme_name: str) -> None:
         worker = get_current_worker()
-        preview_pane = self.query_one("#preview_output", Static)
+        if not self.is_mounted or not self.is_running:
+            return
+        try:
+            preview_pane = self.query_one("#preview_output", Static)
+        except NoMatches:
+            return
         width = max(40, preview_pane.size.width)
         try:
             result = await asyncio.to_thread(
@@ -609,15 +662,18 @@ class ThemePreviewApp(App[None]):
                 color_mode=self.color_mode,
             )
         except _TASK_ERRORS as exc:
-            if worker.is_cancelled:
+            if worker.is_cancelled or not self.is_mounted or not self.is_running:
                 return
-            self.query_one("#preview_meta", Static).update(
-                f"Theme: {theme_name} | Preview failed"
-            )
-            preview_pane.update(Text(f"Error: {exc}", style="bold red"))
+            try:
+                self.query_one("#preview_meta", Static).update(
+                    f"Theme: {theme_name} | Preview failed"
+                )
+                preview_pane.update(Text(f"Error: {exc}", style="bold red"))
+            except NoMatches:
+                return
             return
 
-        if worker.is_cancelled:
+        if worker.is_cancelled or not self.is_mounted or not self.is_running:
             return
         current = self._get_highlighted_theme()
         if current is not None and current != theme_name:
@@ -633,22 +689,34 @@ class ThemePreviewApp(App[None]):
         source = self.discovery.get_theme_source(theme_name)
         git_state = "dirty" if self.dirty_git else "clean"
         perf = "cached" if result.cached else f"{result.elapsed_ms:.0f}ms"
-        self.query_one("#preview_meta", Static).update(
-            f"Theme: {theme_name} [{source}] | Exit: {self.exit_code} | "
-            f"Git: {git_state} | Width: {width} | {perf}"
-        )
+        try:
+            self.query_one("#preview_meta", Static).update(
+                f"Theme: {theme_name} [{source}] | Exit: {self.exit_code} | "
+                f"Git: {git_state} | Width: {width} | {perf}"
+            )
 
-        if result.error and not result.output:
-            preview_pane.update(Text(f"Error: {result.error}", style="bold red"))
-        elif self.color_mode == "mono":
-            preview_pane.update(Text(Text.from_ansi(result.output).plain))
-        else:
-            preview_pane.update(Text.from_ansi(result.output))
+            if result.error and not result.output:
+                preview_pane.update(Text(f"Error: {result.error}", style="bold red"))
+            elif self.color_mode == "mono":
+                preview_pane.update(Text(Text.from_ansi(result.output).plain))
+            else:
+                preview_pane.update(Text.from_ansi(result.output))
+        except NoMatches:
+            return
 
     def _refresh_visible_item_badge(self, theme_name: str) -> None:
-        for child in self.query_one("#theme_list", ThemeListView).children:
+        if not self.is_mounted or not self.is_running:
+            return
+        try:
+            list_view = self.query_one("#theme_list", ThemeListView)
+        except NoMatches:
+            return
+        for child in list_view.children:
             if isinstance(child, ThemeItem) and child.theme_name == theme_name:
-                child.update_label(self._format_item_label(theme_name))
+                try:
+                    child.update_label(self._format_item_label(theme_name))
+                except NoMatches:
+                    pass
                 break
 
     def _search_has_focus(self) -> bool:
@@ -840,9 +908,18 @@ class ThemePreviewApp(App[None]):
         if not isinstance(event.item, ThemeItem) or not self._can_modify_zshrc("Apply"):
             return
         name = event.item.theme_name
-        source = self.discovery.get_theme_source(name)
-        cached = self.discovery.is_cached(name)
-        zshrc = self.apply_engine.resolve_zshrc_path()
+        try:
+            source = self.discovery.get_theme_source(name)
+            cached = self.discovery.is_cached(name)
+            zshrc = self.apply_engine.resolve_zshrc_path()
+        except _TASK_ERRORS as exc:
+            self.notify(
+                f"Error preparing apply for '{name}': {exc}",
+                title="Error",
+                severity="error",
+                timeout=8,
+            )
+            return
         remote_note = (
             " (will download from remote first)"
             if source == "remote" and not cached
@@ -888,7 +965,16 @@ class ThemePreviewApp(App[None]):
     def action_restore_backup(self) -> None:
         if not self._can_modify_zshrc("Restore"):
             return
-        zshrc_path = self.apply_engine.resolve_zshrc_path()
+        try:
+            zshrc_path = self.apply_engine.resolve_zshrc_path()
+        except _TASK_ERRORS as exc:
+            self.notify(
+                f"Restore error: {exc}",
+                title="Error",
+                severity="error",
+                timeout=8,
+            )
+            return
         body = (
             f"Dry-run mode: restore of {zshrc_path} will be simulated only."
             if self.dry_run

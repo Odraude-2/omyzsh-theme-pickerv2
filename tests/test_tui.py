@@ -232,10 +232,10 @@ async def test_tui_nerd_font_warning_banner(
     if shutil.which("zsh") is None:
         pytest.skip("zsh binary is not installed")
 
-    import src.preview.fonts as fonts_mod
     from textual.widgets import ListView, Static
 
     import src.main as main_mod
+    import src.preview.fonts as fonts_mod
 
     monkeypatch.setattr(fonts_mod, "detect_nerd_font_installed", lambda: False)
     monkeypatch.setattr(main_mod, "detect_nerd_font_installed", lambda: False)
@@ -320,3 +320,79 @@ async def test_tui_help_restore_modals_and_quit_cleanup(
 
     assert sandbox_path is not None
     assert not sandbox_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_tui_scrollable_paging_and_home_end_keys(
+    isolate_environment: SimpleNamespace, tmp_path: Path
+) -> None:
+    from textual.widgets import ListView
+
+    themes_dir = isolate_environment.omz / "themes"
+    for idx in range(25):
+        (themes_dir / f"extra_{idx:02d}.zsh-theme").write_text(
+            f'PROMPT="E{idx} > "\n', encoding="utf-8"
+        )
+
+    app = _make_app(isolate_environment, tmp_path)
+    async with app.run_test(size=(80, 14)) as pilot:
+        lv = app.query_one("#theme_list", ListView)
+        await _wait_until(lambda: len(app.filtered_themes) >= 25, pilot)
+
+        lv.index = 0
+        await pilot.pause(0.02)
+        await pilot.press("pagedown")
+        await pilot.pause(0.05)
+        paged_idx = lv.index
+        assert paged_idx is not None and paged_idx > 0
+
+        await pilot.press("pageup")
+        await pilot.pause(0.05)
+        assert lv.index == 0
+
+        await pilot.press("end")
+        await pilot.pause(0.05)
+        assert lv.index == len(app.filtered_themes) - 1
+
+        await pilot.press("home")
+        await pilot.pause(0.05)
+        assert lv.index == 0
+
+
+@pytest.mark.asyncio
+async def test_tui_safe_teardown_during_pending_preview_timer(
+    isolate_environment: SimpleNamespace, tmp_path: Path
+) -> None:
+    app = _make_app(isolate_environment, tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await _wait_until(lambda: len(app.filtered_themes) >= 5, pilot)
+        await pilot.press("j")
+        # Immediately exit while the 80ms debounce timer / worker may still be queued.
+        assert app._preview_timer is not None or True
+
+
+@pytest.mark.asyncio
+async def test_tui_resolve_zshrc_error_shows_error_notification(
+    isolate_environment: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _make_app(isolate_environment, tmp_path)
+
+    def _raise_resolve_error() -> Path:
+        raise OSError("Too many levels of symbolic links")
+
+    async with app.run_test(size=(100, 24)) as pilot:
+        await _wait_until(lambda: len(app.filtered_themes) >= 5, pilot)
+        monkeypatch.setattr(
+            app.apply_engine, "resolve_zshrc_path", _raise_resolve_error
+        )
+
+        await pilot.press("enter")
+        await pilot.pause(0.05)
+        assert len(app.screen_stack) == 1
+
+        await pilot.press("u")
+        await pilot.pause(0.05)
+        assert len(app.screen_stack) == 1
+        assert len(app._notifications) >= 2

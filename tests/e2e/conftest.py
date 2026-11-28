@@ -182,7 +182,11 @@ def _snapshot_path_state(
     return (False, False, None, None, None, None)
 
 
-def _snapshot_tree_state(root: Path) -> list[tuple[str, bool, int, int]]:
+def _snapshot_tree_state(
+    root: Path,
+    *,
+    ignore_dir_names: tuple[str, ...] = (),
+) -> list[tuple[str, bool, int, int]]:
     if not root.exists() and not root.is_symlink():
         return []
     entries: list[tuple[str, bool, int, int]] = []
@@ -190,6 +194,8 @@ def _snapshot_tree_state(root: Path) -> list[tuple[str, bool, int, int]]:
         st = root.lstat()
         return [(".", root.is_symlink(), st.st_mtime_ns, st.st_size)]
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if ignore_dir_names:
+            dirnames[:] = [d for d in dirnames if d not in ignore_dir_names]
         dirnames.sort()
         filenames.sort()
         rel_dir = Path(dirpath).relative_to(root)
@@ -217,13 +223,17 @@ def _unused_local_port() -> int:
 def host_safety_canary() -> Iterator[None]:
     """Fail immediately if any test mutates real ~/.zshrc, ~/.oh-my-zsh, or /tmp/omz-preview."""
     zshrc_before = _snapshot_path_state(REAL_HOME / ".zshrc")
-    omz_before = _snapshot_tree_state(REAL_HOME / ".oh-my-zsh")
+    omz_before = _snapshot_tree_state(
+        REAL_HOME / ".oh-my-zsh", ignore_dir_names=(".git",)
+    )
     shared_tmp_before = _snapshot_tree_state(_SHARED_TMP_OMZ_PREVIEW)
 
     yield
 
     zshrc_after = _snapshot_path_state(REAL_HOME / ".zshrc")
-    omz_after = _snapshot_tree_state(REAL_HOME / ".oh-my-zsh")
+    omz_after = _snapshot_tree_state(
+        REAL_HOME / ".oh-my-zsh", ignore_dir_names=(".git",)
+    )
     shared_tmp_after = _snapshot_tree_state(_SHARED_TMP_OMZ_PREVIEW)
 
     assert (

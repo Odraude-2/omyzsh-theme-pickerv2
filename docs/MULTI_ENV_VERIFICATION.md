@@ -52,7 +52,7 @@ env -i \
   PATH="/usr/local/bin:/usr/bin:/bin" \
   HOME="$TMP_E2E/home" \
   ZDOTDIR="$TMP_E2E/zdotdir" \
-  ZSH="$HOME/.oh-my-zsh" \
+  ZSH="$TMP_E2E/home/.oh-my-zsh" \
   XDG_CACHE_HOME="$TMP_E2E/cache" \
   XDG_STATE_HOME="$TMP_E2E/state" \
   TMPDIR="$TMP_E2E/tmp" \
@@ -69,9 +69,12 @@ PYTHONDONTWRITEBYTECODE=1 /home/eduardo/teamwork_projects/omyzsh_theme_pickerv2/
   -p no:cacheprovider tests/e2e -v
 ```
 
-## 5. Execution Log Template
+## 5. Execution Log
 
 | Run UTC | Git Commit | Host OS / Zsh / Python | Environment ID | Command | Exit Code | Canary Check (`~/.zshrc` & `~/.oh-my-zsh` unmodified) | Summary / Notes |
 |---|---|---|---|---|---|---|---|
-| `TBD (post-merge)` | `TBD` | `Linux x86_64 / zsh 5.9.2 / Python 3.14.10` | `ENV-01..ENV-14` | `venv/bin/pytest tests/e2e/test_multi_env.py -v` | `TBD` | `TBD` | Populated during Final Milestone Phase 1 verification |
-| `TBD (CI)` | `TBD` | `ubuntu-latest, macos-latest, ubuntu:22.04, ubuntu:24.04` | `ENV-15..ENV-18` | `.github/workflows/ci.yml` | `TBD` | `N/A (ephemeral runner)` | Multi-platform CI verification |
+| `2026-11-28T03:51:16Z` | `ef037a8 + Phase 1 fixes` | `Linux x86_64 / zsh 5.9.2 / Python 3.14.10` | `Unit/Integration` | `PYTHONDONTWRITEBYTECODE=1 venv/bin/pytest -p no:cacheprovider --ignore=tests/e2e -v` | `0` | `PASS` | `83 passed in 15.63s` (`test_apply`, `test_cli_and_repro`, `test_discovery`, `test_fonts`, `test_preview`, `test_sandbox`, `test_tui`) |
+| `2026-11-28T03:54:25Z` | `ef037a8 + Phase 1 fixes` | `Linux x86_64 / zsh 5.9.2 / Python 3.14.10` | `ENV-01..ENV-14` + Tiers 1–4 | `PYTHONDONTWRITEBYTECODE=1 venv/bin/pytest -p no:cacheprovider tests/e2e -v` | `0` | `PASS` (`host_safety_canary` on all 122 tests) | `122 passed in 177.14s` (`23` multi-env matrix cases + `99` Tier 1–4 opaque-box tests including PTY & `tmux 3.8`) |
+| `2026-11-28T03:54:45Z` | `ef037a8 + Phase 1 fixes` | `Linux x86_64 / zsh 5.9.2 / Python 3.14.10` | `ENV-01` (`env -i` CLI smoke) | `env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME=... ZDOTDIR=... ZSH=... XDG_*=... LANG=C.UTF-8 TERM=xterm-256color venv/bin/python cli.py --check` | `0` | `PASS` | Clean `env -i` check exited `0`, detected `zsh 5.9.2`, resolved isolated XDG paths, `0` CWD files created |
+| `2026-11-28T03:55:05Z` | `ef037a8 + Phase 1 fixes` | `Linux x86_64 / zsh 5.9.2 / Python 3.14.10` | `Wheel + Isolated Venv` | `pip wheel --no-deps .` -> isolated venv `pip install` -> outside-repo `omz-preview --version/--help/--check` (`env -i`) | `0` | `PASS` | Non-editable wheel `omyzsh_theme_pickerv2-2.0.0-py3-none-any.whl` verified from outside repo (`0` CWD files created) |
+| `CI (configured)` | `main` | `ubuntu-latest, macos-latest, ubuntu:22.04 (zsh 5.8), ubuntu:24.04 (zsh 5.9)` | `ENV-15..ENV-18` | `.github/workflows/ci.yml` | `N/A (local)` | `N/A (ephemeral runner)` | Configured for GitHub Actions matrix (`docker`/`podman` and Python `3.10`–`3.13` not installed locally) |
