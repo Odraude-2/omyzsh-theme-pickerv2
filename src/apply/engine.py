@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import errno
 import logging
 import os
 import re
@@ -59,11 +60,14 @@ class ApplyEngine:
 
     def resolve_zshrc_path(self) -> Path:
         """Resolve ${ZDOTDIR:-$HOME}/.zshrc and follow symlinks."""
-        return self._raw_zshrc_path().resolve()
+        try:
+            return self._raw_zshrc_path().resolve()
+        except RuntimeError as exc:
+            raise OSError(errno.ELOOP, str(exc)) from exc
 
     def _require_existing_zshrc(self) -> Path:
         raw = self._raw_zshrc_path()
-        target = raw.resolve()
+        target = self.resolve_zshrc_path()
         if raw.is_symlink() and not target.exists():
             raise FileNotFoundError(f"Broken .zshrc symlink: {raw} -> {target}")
         if not target.exists():
