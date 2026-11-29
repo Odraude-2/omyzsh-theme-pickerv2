@@ -1,0 +1,203 @@
+.TH OMZ-PREVIEW 1 "2026-11-29" "omz-preview 2.0.0" "User Commands"
+.SH NAME
+omz-preview \- discover, safely preview, and apply Oh My Zsh themes
+.SH SYNOPSIS
+.B omz-preview
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+.B omz-preview
+is a fast, safe split-pane terminal interface (TUI) and headless CLI for browsing,
+previewing, and applying Oh My Zsh themes.
+.PP
+Previews run inside an isolated temporary sandbox
+.RI ( tempfile.TemporaryDirectory )
+with read-only links to
+.B $ZSH
+assets and an ephemeral sample Git repository, so
+.B ~/.oh-my-zsh
+and
+.B ~/.zshrc
+are never modified during browsing.
+When applying a theme,
+.B omz-preview
+resolves
+.BR ${ZDOTDIR:-$HOME}/.zshrc
+(following symlinks), creates a timestamped backup, performs an atomic update,
+validates syntax with
+.BR "zsh -n" ,
+and automatically rolls back on error.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.B \-\-version
+Show the program version number and exit.
+.TP
+.B \-\-list
+List discovered local and cached/remote Oh My Zsh themes one per line and exit.
+.TP
+.BI \-\-theme " NAME"
+Preview (and apply unless
+.B \-\-no\-apply
+or
+.B \-\-dry\-run
+is specified) a specific theme headlessly.
+.TP
+.B \-\-dry\-run
+Show the unified diff of
+.B .zshrc
+changes without modifying any files.
+.TP
+.B \-\-no\-apply
+Disable modifications to
+.B .zshrc
+(works in both CLI and interactive TUI modes).
+.TP
+.B \-\-restore
+Restore the most recent timestamped
+.B .zshrc
+backup and exit.
+.TP
+.B \-\-check
+Check environment dependencies
+.RB ( zsh ", Oh My Zsh, " .zshrc ", Nerd Fonts / " fc-list ", and XDG directories)"
+and exit.
+.TP
+.BI \-\-color\-mode " MODE"
+Terminal color output mode for previews.
+.I MODE
+may be
+.BR auto ", " truecolor ", " 256 ", " 8 ", or " mono
+(default:
+.BR auto ).
+.TP
+.BI \-\-log\-file " PATH"
+Override the error log file path (default:
+.BR $XDG_STATE_HOME/omz-theme-picker/omz-preview.log ).
+.SH INTERACTIVE CONTROLS
+.TP
+.BR Up / k ", " Down / j
+Move cursor up or down through the theme list.
+.TP
+.BR g / Home ", " G / End
+Jump to the first or last theme.
+.TP
+.BR PgUp ", " PgDn
+Scroll the theme list by page.
+.TP
+.B /
+Focus the live search box
+.RB ( Esc
+clears the query or closes modals).
+.TP
+.B t
+Cycle theme filter:
+.BR All " -> " Installed " -> " Favorites " -> " No-NF .
+.TP
+.B f
+Toggle favorite status persisted in XDG state.
+.TP
+.B c
+Jump to the currently active theme
+.RB ( * ).
+.TP
+.B r
+Jump to a random theme.
+.TP
+.B s
+Toggle simulated shell exit status
+.RB ( 0 " / " 1 )
+in the preview.
+.TP
+.B d
+Toggle simulated Git repository state
+.RB ( dirty " / " clean )
+in the preview.
+.TP
+.B Enter
+Open confirmation modal with
+.B .zshrc
+diff and apply the selected theme.
+.TP
+.B u
+Restore the latest
+.B .zshrc
+backup (with confirmation).
+.TP
+.B ?
+Show the interactive keybinding help overlay.
+.TP
+.B q
+Quit the application.
+.SH ENVIRONMENT
+.TP
+.B ZSH
+Path to the Oh My Zsh installation (defaults to
+.BR ~/.oh-my-zsh ).
+.TP
+.B ZSH_CUSTOM
+Path to custom Oh My Zsh themes/plugins (defaults to
+.BR $ZSH/custom ).
+.TP
+.B ZDOTDIR
+Directory containing
+.B .zshrc
+(defaults to
+.BR $HOME ).
+.TP
+.B XDG_CACHE_HOME
+Base directory for cached remote theme lists and downloaded themes (defaults to
+.BR ~/.cache ).
+.TP
+.B XDG_STATE_HOME
+Base directory for favorites and logs (defaults to
+.BR ~/.local/state ).
+.TP
+.B NO_COLOR
+When set, disables ANSI color output when
+.B \-\-color\-mode
+is
+.BR auto .
+.SH FILES
+.TP
+.I ~/.local/bin/omz-preview
+Default user binary installation path.
+.TP
+.I ~/.local/share/man/man1/omz-preview.1
+Default user manual page path.
+.TP
+.I ${ZDOTDIR:-$HOME}/.zshrc
+Target Zsh configuration updated when applying a theme.
+.TP
+.I ${XDG_CACHE_HOME:-$HOME/.cache}/omz-theme-picker/
+Cached remote theme index and downloaded
+.I .zsh-theme
+files.
+.TP
+.I ${XDG_STATE_HOME:-$HOME/.local/state}/omz-theme-picker/
+Favorites list and runtime error log.
+.SH EXAMPLES
+.TP
+Check environment dependencies:
+.B omz-preview --check
+.TP
+Preview a theme without modifying \fB.zshrc\fR:
+.B omz-preview --theme agnoster --no-apply
+.TP
+Inspect the \fB.zshrc\fR diff before applying:
+.B omz-preview --theme robbyrussell --dry-run
+.TP
+Launch the interactive TUI in read-only mode:
+.B omz-preview --no-apply
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B Non-zero
+Invalid arguments, missing theme, or failed environment/syntax check.
+.SH AUTHOR
+Odraude-2 (https://github.com/Odraude-2/omyzsh-theme-pickerv2)
+.SH SEE ALSO
+.BR zsh (1)

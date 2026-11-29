@@ -31,9 +31,14 @@ jobs:
       - name: Lint with ruff
         run: ruff check --no-cache .
 
+      - name: Validate installer script and man page
+        run: |
+          bash -n install.sh
+          test -s man/omz-preview.1
+
   test:
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
@@ -77,8 +82,8 @@ jobs:
 
   zsh-containers:
     runs-on: ubuntu-latest
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         image: ["ubuntu:22.04", "ubuntu:24.04"]
     container:

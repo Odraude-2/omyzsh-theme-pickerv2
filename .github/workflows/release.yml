@@ -2,8 +2,14 @@ name: Build and Release
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -29,18 +35,19 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Check formatting and lint
+      - name: Check formatting, lint, and installer
         run: |
           black --check .
           ruff check --no-cache .
+          bash -n install.sh
 
       - name: Run tests
         run: pytest -v
 
   build:
     needs: verify
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -93,7 +100,7 @@ jobs:
       - name: Rename artifact
         run: mv dist/omz-preview "dist/${{ matrix.asset_name }}"
 
-      - name: Upload release artifact
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset_name }}
@@ -103,6 +110,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -110,9 +119,38 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Release
+      - name: Package installer, man page, and SHA256 checksums
+        run: |
+          cp install.sh dist/install.sh
+          cp man/omz-preview.1 dist/omz-preview.1
+          (cd dist && sha256sum omz-preview-linux-x86_64 omz-preview-macos-arm64 install.sh omz-preview.1 > SHA256SUMS.txt)
+
+      - name: Update rolling 'latest' tag on main push
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+
+      - name: Publish rolling 'latest' build
+        if: "!startsWith(github.ref, 'refs/tags/')"
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          tag_name: latest
+          name: "Latest Build (main)"
+          body: |
+            Automated build from `main` (`${{ github.sha }}`).
+
+            ### One-command install (adds `omz-preview` to `PATH` and installs `man omz-preview`)
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/Odraude-2/omyzsh-theme-pickerv2/main/install.sh | bash
+            ```
+          files: dist/*
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           generate_release_notes: true

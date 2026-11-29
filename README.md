@@ -24,6 +24,23 @@ Themes render inside an isolated temporary sandbox (`TemporaryDirectory`) with m
 
 ## Installation
 
+### One-Command Install (Recommended — prebuilt binary, PATH & `man omz-preview`)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Odraude-2/omyzsh-theme-pickerv2/main/install.sh | bash
+```
+
+This downloads the latest automated `main` build (`Linux x86_64` or `macOS arm64`), verifies its SHA256 checksum, installs `omz-preview` into `~/.local/bin`, installs the man page (`man omz-preview`) into `~/.local/share/man/man1`, and configures `PATH`/`MANPATH` in `.zshrc` if needed.
+
+Then open a new shell (or `exec zsh`) and run:
+```bash
+omz-preview --check
+man omz-preview
+omz-preview
+```
+
+### From Source (Python 3.10+)
+
 1. **Clone the repository:**
    ```bash
    git clone https://github.com/Odraude-2/omyzsh-theme-pickerv2.git
